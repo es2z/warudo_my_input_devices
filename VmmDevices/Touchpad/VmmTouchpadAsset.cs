@@ -46,6 +46,12 @@ namespace VmmDevices
         [FloatSlider(0.1f, 3f, 0.05f)]
         public float LiftDelay = 0.6f;
 
+        [DataInput(208)]
+        [HiddenIf(nameof(HideRelativeOptions))]
+        [Label("手を戻したらパッドの中央から始める")]
+        [Description("相対モードのみ。手が一度でもパッドから離れたら(他のデバイスへ移る・手を下ろす・ハンドトラッキング)、次に手を置いた位置をパッドの中央として動き始めます。")]
+        public bool ResetToCenterOnReturn = true;
+
         [DataInput(205)]
         [HiddenIf(nameof(HideRelativeOptions))]
         [Label("端で止まったら中央寄りに置き直す")]
@@ -186,6 +192,14 @@ namespace VmmDevices
             _finger += delta;
             ClampFinger();
             return true;
+        }
+
+        /// <summary>Called by the hub when the hand lands on the pad again after having left it.</summary>
+        public void OnHandReturned()
+        {
+            if (Mode != VmmTouchpadMode.Relative || !ResetToCenterOnReturn) return;
+            _finger = Vector2.zero;
+            _lastMoveTime = Time.time; // this landing is the start of a new touch
         }
 
         public void SetPressed(bool pressed)

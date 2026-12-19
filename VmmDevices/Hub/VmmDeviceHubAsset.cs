@@ -563,9 +563,11 @@ namespace VmmDevices
 
         private void EngageTouchpad()
         {
-            var wasPad = _right.Mode == VmmHandMode.Touchpad;
-            if (Request(_right, VmmHandMode.Touchpad, Time.time) && !wasPad)
+            // "Left the pad" = was on another device / resting / tracked, or already lowering after the idle timeout.
+            var wasOnPad = _right.Mode == VmmHandMode.Touchpad && !_right.Lowering;
+            if (Request(_right, VmmHandMode.Touchpad, Time.time) && !wasOnPad)
             {
+                Touchpad.OnHandReturned(); // relative mode: the landing point becomes the pad centre
                 ComputePadPose(out _right.PadPos, out _right.PadRot);
             }
         }
