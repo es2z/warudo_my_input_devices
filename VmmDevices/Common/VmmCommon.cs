@@ -107,7 +107,7 @@ namespace VmmDevices
                     m.SetInt("_VColBlendMode", 0);
                     m.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
                     m.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
-                    m.SetInt("_ZWrite", 0);
+                    m.SetInt("_ZWrite", 1); // write depth: devices overlapping each other draw in the right order
                     m.SetOverrideTag("RenderType", "Transparent");
                     m.DisableKeyword("_ALPHATEST_ON");
                     m.EnableKeyword("_ALPHABLEND_ON");
@@ -118,7 +118,7 @@ namespace VmmDevices
                     m.SetFloat("_Mode", 2f); // Fade
                     m.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
                     m.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
-                    m.SetInt("_ZWrite", 0);
+                    m.SetInt("_ZWrite", 1); // write depth: devices overlapping each other draw in the right order
                     m.SetOverrideTag("RenderType", "Transparent");
                     m.DisableKeyword("_ALPHATEST_ON");
                     m.EnableKeyword("_ALPHABLEND_ON");
@@ -134,14 +134,14 @@ namespace VmmDevices
                     m.SetFloat("_CullMode", 2f);
                     m.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
                     m.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
-                    m.SetInt("_ZWrite", 0);
+                    m.SetInt("_ZWrite", 1); // write depth: devices overlapping each other draw in the right order
                     m.SetInt("_AlphaToMask", 0);
                     m.SetOverrideTag("RenderType", "Transparent");
                     m.DisableKeyword("_ALPHATEST_ON");
                     m.EnableKeyword("_ALPHABLEND_ON");
                     m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
-                    m.SetFloat("_ShadeToony", 0.85f);
-                    m.SetFloat("_ShadeShift", -0.1f);
+                    m.SetFloat("_ShadeToony", 0.9f);
+                    m.SetFloat("_ShadeShift", 0.1f); // more of the surface counts as lit
                     m.SetFloat("_LightColorAttenuation", 0f);
                     m.SetFloat("_IndirectLightIntensity", 0.2f);
                     m.SetFloat("_OutlineWidthMode", 0f);
@@ -198,15 +198,18 @@ namespace VmmDevices
             return mr;
         }
 
-        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c) => SetColor(r, block, c, Color.black);
+        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c) => SetColor(r, block, c, Color.black, 1f);
 
-        /// <summary>Base colour (+ MToon shade colour) and emission. Properties a shader lacks are ignored.</summary>
-        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c, Color emission)
+        /// <summary>
+        /// Base colour (+ MToon shade colour = colour × <paramref name="shadeFactor"/>) and emission.
+        /// Properties a shader lacks are ignored.
+        /// </summary>
+        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c, Color emission, float shadeFactor)
         {
             if (r == null) return;
             r.GetPropertyBlock(block);
             block.SetColor(ColorId, c);
-            block.SetColor(ShadeColorId, new Color(c.r * 0.72f, c.g * 0.72f, c.b * 0.72f, c.a));
+            block.SetColor(ShadeColorId, new Color(c.r * shadeFactor, c.g * shadeFactor, c.b * shadeFactor, c.a));
             block.SetColor(EmissionColorId, emission);
             r.SetPropertyBlock(block);
         }
@@ -234,7 +237,8 @@ namespace VmmDevices
             else if (Glow > 0f) Glow = Mathf.Max(0f, Glow - dt / Mathf.Max(0.01f, decaySeconds));
         }
 
-        public void Apply(MaterialPropertyBlock block, Color baseColor, Color glowColor, bool force)
+        /// <param name="force">true when appearance settings changed (colours, shading strength...).</param>
+        public void Apply(MaterialPropertyBlock block, Color baseColor, Color glowColor, bool force, float shadeFactor)
         {
             if (!force && Mathf.Approximately(_lastApplied, Glow) && _lastBase == baseColor) return;
             _lastApplied = Glow;
@@ -242,7 +246,7 @@ namespace VmmDevices
             var c = Color.Lerp(baseColor, glowColor, Glow);
             // Emission only matters for lit shaders (MToon); it makes the pressed part shine through the shading.
             var e = new Color(glowColor.r, glowColor.g, glowColor.b, 1f) * (Glow * 0.6f);
-            VmmMaterials.SetColor(Renderer, block, c, e);
+            VmmMaterials.SetColor(Renderer, block, c, e, Mathf.Lerp(shadeFactor, 1f, Glow));
         }
     }
 }

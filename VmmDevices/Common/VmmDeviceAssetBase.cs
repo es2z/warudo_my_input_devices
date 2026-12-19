@@ -42,6 +42,12 @@ namespace VmmDevices
         [Description("半透明表示に使うシェーダー。表示がおかしい場合は切り替えてください。")]
         public VmmShaderMode ShaderMode = VmmShaderMode.Auto;
 
+        [DataInput(106)]
+        [Label("陰影の強さ (VRM/MToon のとき)")]
+        [Description("0 で指定した色そのまま、上げるほど影になる面が暗くなります。")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float ShadeStrength = 0.3f;
+
         // Bumped when default values change, so settings saved with old defaults can be upgraded (see MigrateFrom).
         [DataInput(999)]
         [Hidden]
@@ -161,6 +167,7 @@ namespace VmmDevices
                 h = h * 31 + Opacity.GetHashCode();
                 h = h * 31 + GlowColor.GetHashCode();
                 h = h * 31 + GlowOpacity.GetHashCode();
+                h = h * 31 + ShadeStrength.GetHashCode();
                 h = h * 31 + ExtraAppearanceHash();
                 return h;
             }
@@ -197,10 +204,11 @@ namespace VmmDevices
 
             var dt = Time.deltaTime;
             var glow = VmmMath.WithAlpha(GlowColor, GlowOpacity);
+            var shadeFactor = 1f - Mathf.Clamp01(ShadeStrength) * 0.6f;
             foreach (var p in Parts)
             {
                 p.Tick(dt, GlowDecay);
-                p.Apply(Block, GetSlotColor(p.ColorSlot), glow, force);
+                p.Apply(Block, GetSlotColor(p.ColorSlot), glow, force, shadeFactor);
             }
 
             OnDeviceUpdate(dt);
