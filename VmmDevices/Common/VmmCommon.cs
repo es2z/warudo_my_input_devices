@@ -14,10 +14,11 @@ namespace VmmDevices
 
     public enum VmmShaderMode
     {
-        [Label("自動 (UniUnlit → Sprites → Standard)")] Auto,
-        [Label("UniGLTF/UniUnlit")] UniUnlit,
-        [Label("Sprites/Default")] Sprites,
+        [Label("自動 (デバイスに合わせて選ぶ)")] Auto,
+        [Label("UniGLTF/UniUnlit (陰影なし)")] UniUnlit,
+        [Label("Sprites/Default (陰影なし)")] Sprites,
         [Label("Standard (Fade)")] Standard,
+        [Label("VRM/MToon (陰影あり・キャラと同じトゥーン)")] MToon,
     }
 
     public static class VmmMath
@@ -42,12 +43,21 @@ namespace VmmDevices
     public static class VmmMaterials
     {
         public static readonly int ColorId = Shader.PropertyToID("_Color");
+        public static readonly int ShadeColorId = Shader.PropertyToID("_ShadeColor");
+        public static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
 
         private static readonly Dictionary<PrimitiveType, Mesh> MeshCache = new Dictionary<PrimitiveType, Mesh>();
 
-        public static Material CreateTransparent(VmmShaderMode mode, out string shaderName)
+        public static Material CreateTransparent(VmmShaderMode mode, out string shaderName) =>
+            CreateTransparent(mode, null, out shaderName);
+
+        /// <param name="autoPreference">Shaders to try first when <paramref name="mode"/> is Auto.</param>
+        public static Material CreateTransparent(VmmShaderMode mode, string[] autoPreference, out string shaderName)
         {
-            foreach (var name in Candidates(mode))
+            var candidates = new List<string>();
+            if (mode == VmmShaderMode.Auto && autoPreference != null) candidates.AddRange(autoPreference);
+            candidates.AddRange(Candidates(mode));
+            foreach (var name in candidates)
             {
                 var shader = Shader.Find(name);
                 if (shader == null || !shader.isSupported) continue;
@@ -73,6 +83,9 @@ namespace VmmDevices
                     break;
                 case VmmShaderMode.Standard:
                     yield return "Standard";
+                    break;
+                case VmmShaderMode.MToon:
+                    yield return "VRM/MToon";
                     break;
             }
 
@@ -115,6 +128,25 @@ namespace VmmDevices
                 case "Sprites/Default":
                     m.renderQueue = (int)RenderQueue.Transparent;
                     break;
+                case "VRM/MToon":
+                    // Same as MToon.Utils.SetRenderMode(Transparent) + soft toon shading.
+                    m.SetFloat("_BlendMode", 2f);
+                    m.SetFloat("_CullMode", 2f);
+                    m.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                    m.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                    m.SetInt("_ZWrite", 0);
+                    m.SetInt("_AlphaToMask", 0);
+                    m.SetOverrideTag("RenderType", "Transparent");
+                    m.DisableKeyword("_ALPHATEST_ON");
+                    m.EnableKeyword("_ALPHABLEND_ON");
+                    m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+                    m.SetFloat("_ShadeToony", 0.85f);
+                    m.SetFloat("_ShadeShift", -0.1f);
+                    m.SetFloat("_LightColorAttenuation", 0f);
+                    m.SetFloat("_IndirectLightIntensity", 0.2f);
+                    m.SetFloat("_OutlineWidthMode", 0f);
+                    m.renderQueue = (int)RenderQueue.Transparent;
+                    break;
             }
 
             if (m.HasProperty(ColorId)) m.SetColor(ColorId, Color.white);
@@ -150,11 +182,32 @@ namespace VmmDevices
             return mr;
         }
 
-        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c)
+        public static MeshRenderer CreateMeshPart(string name, Transform parent, Mesh mesh, Vector3 localPosition, Material material)
+        {
+            var go = new GameObject(name);
+            var t = go.transform;
+            t.SetParent(parent, false);
+            t.localPosition = localPosition;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = material;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.lightProbeUsage = LightProbeUsage.Off;
+            mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
+            return mr;
+        }
+
+        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c) => SetColor(r, block, c, Color.black);
+
+        /// <summary>Base colour (+ MToon shade colour) and emission. Properties a shader lacks are ignored.</summary>
+        public static void SetColor(Renderer r, MaterialPropertyBlock block, Color c, Color emission)
         {
             if (r == null) return;
             r.GetPropertyBlock(block);
             block.SetColor(ColorId, c);
+            block.SetColor(ShadeColorId, new Color(c.r * 0.72f, c.g * 0.72f, c.b * 0.72f, c.a));
+            block.SetColor(EmissionColorId, emission);
             r.SetPropertyBlock(block);
         }
     }
@@ -187,7 +240,9 @@ namespace VmmDevices
             _lastApplied = Glow;
             _lastBase = baseColor;
             var c = Color.Lerp(baseColor, glowColor, Glow);
-            VmmMaterials.SetColor(Renderer, block, c);
+            // Emission only matters for lit shaders (MToon); it makes the pressed part shine through the shading.
+            var e = new Color(glowColor.r, glowColor.g, glowColor.b, 1f) * (Glow * 0.6f);
+            VmmMaterials.SetColor(Renderer, block, c, e);
         }
     }
 }

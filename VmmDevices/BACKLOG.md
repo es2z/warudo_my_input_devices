@@ -10,7 +10,8 @@
 
 ## 見た目
 - [ ] VMM のキーキャップ/パッドのテクスチャ(`Resources/Textures/Key.png`, `Pad.png`)を使う。Mod化の段階で行う。
-- [ ] ちゃんとしたゲームパッドのモデル。VMM同梱の `Dependencies/Negyek/GameControllerModel` はライセンスを確認してから使う。
+- [x] ちゃんとしたゲームパッドのモデル: VMM の Negyek 製モデル (CC BY 4.0) をパーツ分割して導入済み。プロップを付いてこさせるモードも追加した。
+- [ ] DualSense / DS4 形のモデル (今の VMM モデルは Xbox 型の配置)。Mod 化の段階か、CC のモデルを探して同じ手順で変換する。
 - [ ] キーにラベルを表示する(`TextMesh` なら Playground でも使える可能性がある)。
 
 ## モーション

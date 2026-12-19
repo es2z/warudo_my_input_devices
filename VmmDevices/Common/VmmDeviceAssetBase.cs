@@ -59,7 +59,19 @@ namespace VmmDevices
         protected readonly MaterialPropertyBlock Block = new MaterialPropertyBlock();
         protected Transform ModelRoot;
 
-        private VmmShaderMode _builtShaderMode;
+        private int _builtShaderKey = int.MinValue;
+
+        /// <summary>Shaders to try first when ShaderMode is Auto (null = UniUnlit → Sprites → Standard). Return a cached array.</summary>
+        protected virtual string[] AutoShaderPreference => null;
+
+        private int ShaderKey()
+        {
+            var pref = AutoShaderPreference;
+            unchecked
+            {
+                return (int)ShaderMode * 397 ^ (pref != null && pref.Length > 0 ? pref[0].GetHashCode() : 0);
+            }
+        }
         private int _appearanceHash;
         private int _layoutHash;
 
@@ -109,11 +121,20 @@ namespace VmmDevices
             Vector3 localPosition, Vector3 localEuler, Vector3 localScale, int colorSlot = 0)
             => AddPart(name, parent, type, localPosition, localEuler, localScale, colorSlot, out _);
 
+        protected MeshRenderer AddMeshPart(string name, Transform parent, Mesh mesh, Vector3 localPosition, int colorSlot,
+            out VmmGlowPart part)
+        {
+            var mr = VmmMaterials.CreateMeshPart(name, parent, mesh, localPosition, SharedMaterial);
+            part = new VmmGlowPart(mr, colorSlot);
+            Parts.Add(part);
+            return mr;
+        }
+
         private void CreateMaterial()
         {
             if (SharedMaterial != null) Object.Destroy(SharedMaterial);
-            SharedMaterial = VmmMaterials.CreateTransparent(ShaderMode, out var shaderName);
-            _builtShaderMode = ShaderMode;
+            SharedMaterial = VmmMaterials.CreateTransparent(ShaderMode, AutoShaderPreference, out var shaderName);
+            _builtShaderKey = ShaderKey();
             ShaderStatus = "使用中のシェーダー: `" + shaderName + "`";
             foreach (var p in Parts)
             {
@@ -156,7 +177,7 @@ namespace VmmDevices
                 SetDataInput(nameof(DataVersion), CurrentDataVersion, true);
             }
 
-            if (_builtShaderMode != ShaderMode)
+            if (_builtShaderKey != ShaderKey())
             {
                 CreateMaterial();
                 BroadcastDataInput(nameof(ShaderStatus));

@@ -30,5 +30,17 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-No VMagicMirror assets (models, textures) are bundled. VMagicMirror ships a gamepad model under
-`Assets/Dependencies/Negyek`, which has its own license. Check that license before reusing the model.
+## Gamepad model
+
+`Gamepad/VmmGamepadModelData.cs` contains mesh data converted from VMagicMirror's gamepad model
+(`Assets/Dependencies/Negyek/GameControllerModel/GamePad.fbx`).
+
+- Gamepad model by **Negyek**, licensed under **Creative Commons Attribution 4.0 International (CC BY 4.0)**
+  (https://creativecommons.org/licenses/by/4.0/).
+  Source: VMagicMirror, introduced in https://github.com/malaybaku/VMagicMirror/pull/616
+  (credited in VMagicMirror's `docs/credit_license.md`).
+- Changes made: the single mesh was split into per-part meshes (body, sticks, buttons…), rescaled to 15.5 cm width,
+  converted to Unity axes, and quantised. The original texture is not included; colours are set per part at runtime.
+  The conversion script is `tools/export_vmm_gamepad.py`.
+
+No other VMagicMirror assets (models, textures) are bundled.
