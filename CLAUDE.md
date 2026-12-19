@@ -44,6 +44,7 @@ This is a private repo for one user. The usual request is "set this up on this P
 - Playground cannot load Unity assets (prefabs, materials, textures). Use shaders that already exist in the build (`UniGLTF/UniUnlit`, `VRM/MToon`, `Sprites/Default`, `Standard`) and procedural or embedded meshes.
 - Warudo **skips hot-reload unless a file sits directly in `Playground/`**. Sub-folders are compiled but are not counted. That is why the loader file exists.
 - Every file write triggers a reload, so deploy only changed files (`deploy.ps1` already does this).
+- **The Warudo editor caches enum dropdown options by the enum's full type name**, once per editor session (`getEnumTypes`). If you add members to an existing enum, the user won't see them until the editor is reopened. Either rename the enum type (this happened with `VmmKeyboardLayoutType` / `VmmShaderType`) or tell the user to reopen the editor or restart Warudo. A new enum type is fine.
 - Do **not** add assets from inside `OnPreUpdate`/`OnUpdate`, because Warudo is iterating the asset list at that point. Defer with `await UniTask.Yield()`.
 - On scene close, the character can be destroyed before the hub. Guard `OnDestroy` code that touches other assets with an `Active` check.
 - Hand IK goes through `CharacterAsset.LeftHandIK/RightHandIK` (target = `VmmHandTargetAsset`, weights written every frame). The stock MediaPipe pose blueprint multiplies those weights by `(1 - handTracked)`.

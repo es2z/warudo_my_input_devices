@@ -629,6 +629,28 @@ namespace VmmDevices
             if (_pressed[i] == pressed) return;
             _pressed[i] = pressed;
             MarkActivity(button);
+            if (pressed && Root != null)
+            {
+                var part = _buttonParts[i]?.Renderer;
+                var pos = part != null ? part.transform.position : Root.position;
+                EmitTextEffect(pos, Root.up, ButtonLabel(button));
+            }
+        }
+
+        private static string ButtonLabel(VmmPadButton b)
+        {
+            switch (b)
+            {
+                case VmmPadButton.Cross: return "A";
+                case VmmPadButton.Circle: return "B";
+                case VmmPadButton.Square: return "X";
+                case VmmPadButton.Triangle: return "Y";
+                case VmmPadButton.DPadUp: return "^";
+                case VmmPadButton.DPadDown: return "v";
+                case VmmPadButton.DPadLeft: return "<";
+                case VmmPadButton.DPadRight: return ">";
+                default: return b.ToString();
+            }
         }
 
         private void MarkActivity(VmmPadButton button)

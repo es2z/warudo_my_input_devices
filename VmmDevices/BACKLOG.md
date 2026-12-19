@@ -1,10 +1,9 @@
 # BACKLOG (今後の課題)
 
 ## エフェクト
-- [ ] **VMM のキーボードエフェクトを再現する。** VMM の `ParticleStore` で `MangaTypingEffectIndex` を選ぶと、打鍵のたびにマンガ風の Text が出る。
-      - 参照: `VMagicMirror/Assets/Baku/VMagicMirror/Scripts/Environment/Particle/ParticleStore.cs`
-      - 必要なもの: TextMeshPro またはテキストのパーティクル。Playground ではプレハブもパーティクルモジュールも使えないため、Mod化(Unity 2021.3.45f2 + Warudo SDK)の段階で行う。
-      - 案: 打鍵した文字(ランダム化中は置き換え後の文字)を、キーの上からポップさせてフェードする。
+- [x] **VMM のキーボードエフェクト「Text」を再現した** (`Common/VmmTextEffect.cs`)。`TypingParticleText.prefab` のパラメータを、TextMesh と組み込みフォントで再現している。発光とは別に ON/OFF できる。
+- [ ] Text エフェクトの文字画像を VMM と同じにする (VMM は 11×8 マスの文字画像を使う)。Mod 化の段階で行う。
+- [ ] VMM の他のタイピングエフェクト (Light / Butterfly / Manga) の再現。
 - [ ] パーティクル(波紋・粒): キーを押したとき、マウスを動かしている間、クリックした瞬間(VMM の `RequestMouseMoveParticle` / `RequestMouseClickParticle`)。
 - [ ] 発光をもっと豊かにする: Emission と Bloom を使う。Playground の Unlit シェーダーでは色を変えるだけなので、Mod化の段階で行う。
 

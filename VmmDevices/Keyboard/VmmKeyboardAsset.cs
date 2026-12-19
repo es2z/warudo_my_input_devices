@@ -18,7 +18,7 @@ namespace VmmDevices
         [DataInput(201)]
         [Label("配列")]
         [Description("配列に無いキー(コンパクトでの Home やテンキーなど)は、近いキーを叩く動きで代用します。")]
-        public VmmKeyboardLayout Layout = VmmKeyboardLayout.Compact;
+        public VmmKeyboardLayoutType Layout = VmmKeyboardLayoutType.Compact;
 
         [DataInput(202)]
         [Label("左右分離")]
@@ -59,7 +59,7 @@ namespace VmmDevices
         [FloatSlider(0f, 2f, 0.01f)]
         public float ArcRadius = 0.45f;
 
-        protected bool IsGlove80() => Layout == VmmKeyboardLayout.Glove80;
+        protected bool IsGlove80() => Layout == VmmKeyboardLayoutType.Glove80;
         protected bool HideSplitOptions() => !Split && !IsGlove80();
         protected bool HideGlove80Options() => !IsGlove80();
         protected bool HideArc() => Split || IsGlove80();
@@ -246,9 +246,47 @@ namespace VmmDevices
                    + t.right * (KeyboardLayout.FingerOffset(key.Finger) * (KeyPitch / 0.019f) * s);
         }
 
+        /// <summary>Press feedback: glow and/or VMM "Text" effect (each can be switched off).</summary>
         public void Flash(KeyInfo key)
         {
-            if (key?.Part != null) key.Part.Glow = 1f;
+            if (key == null) return;
+            if (key.Part != null) key.Part.Glow = 1f;
+            if (key.Transform != null)
+            {
+                var t = key.Transform;
+                EmitTextEffect(t.position + t.up * (KeyThickness * 0.5f * WorldScale), t.up, KeyLabel(key.Name));
+            }
+        }
+
+        public VmmKeyboardAsset()
+        {
+            TextEffectEnabled = true; // VMagicMirror's keyboard "Text" effect is on by default
+        }
+
+        private static string KeyLabel(string name)
+        {
+            if (name.Length == 1) return name;
+            if (name.StartsWith("Number") && name.Length == 7) return name.Substring(6);
+            switch (name)
+            {
+                case "Minus": return "-";
+                case "EqualsKey": return "=";
+                case "OpenBracket": return "[";
+                case "CloseBracket": return "]";
+                case "BackSlash": return "\\";
+                case "Semicolon": return ";";
+                case "Quote": return "'";
+                case "Backquote": return "`";
+                case "Comma": return ",";
+                case "Period": return ".";
+                case "Slash": return "/";
+                case "Backspace": return "BS";
+                case "Escape": return "Esc";
+                case "Delete": return "Del";
+                case "PageDown": return "PgDn";
+                case "PageUp": return "PgUp";
+                default: return name;
+            }
         }
 
         public void ReleaseAllHeldKeys() => _heldKeys.Clear();

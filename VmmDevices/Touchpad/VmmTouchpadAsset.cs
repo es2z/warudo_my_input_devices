@@ -205,7 +205,9 @@ namespace VmmDevices
         public void SetPressed(bool pressed)
         {
             IsPressed = pressed;
-            if (pressed && _contactPart != null) _contactPart.Glow = 1f;
+            if (!pressed) return;
+            if (_contactPart != null) _contactPart.Glow = 1f;
+            if (Root != null) EmitTextEffect(FingerWorldPosition, Root.up, "Click");
         }
 
         /// <summary>World position of the fingertip on the pad surface.</summary>

@@ -23,30 +23,113 @@ namespace VmmDevices
         [FloatSlider(0f, 1f, 0.01f)]
         public float Opacity = 0.35f;
 
-        [DataInput(102)]
-        [Label("発光色")]
-        public Color GlowColor = new Color(1f, 0.9f, 0.45f, 1f);
-
-        [DataInput(103)]
-        [Label("発光の不透明度")]
-        [FloatSlider(0f, 1f, 0.01f)]
-        public float GlowOpacity = 0.9f;
-
-        [DataInput(104)]
-        [Label("発光が消えるまでの秒数")]
-        [FloatSlider(0.05f, 2f, 0.01f)]
-        public float GlowDecay = 0.3f;
-
         [DataInput(105)]
         [Label("シェーダー")]
         [Description("半透明表示に使うシェーダー。表示がおかしい場合は切り替えてください。")]
-        public VmmShaderMode ShaderMode = VmmShaderMode.Auto;
+        public VmmShaderType ShaderMode = VmmShaderType.Auto;
 
         [DataInput(106)]
         [Label("陰影の強さ (VRM/MToon のとき)")]
         [Description("0 で指定した色そのまま、上げるほど影になる面が暗くなります。")]
         [FloatSlider(0f, 1f, 0.01f)]
         public float ShadeStrength = 0.3f;
+
+        // ---- press effects: glow and VMM "Text" effect, independently switchable ----------------
+
+        [DataInput(120)]
+        [Section("押したときのエフェクト")]
+        [Label("押したところを光らせる")]
+        public bool GlowOnPress = true;
+
+        [DataInput(121)]
+        [Label("発光色")]
+        [HiddenIf(nameof(GlowOnPress), Is.False)]
+        public Color GlowColor = new Color(1f, 0.9f, 0.45f, 1f);
+
+        [DataInput(122)]
+        [Label("発光の不透明度")]
+        [HiddenIf(nameof(GlowOnPress), Is.False)]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float GlowOpacity = 0.9f;
+
+        [DataInput(123)]
+        [Label("発光が消えるまでの秒数")]
+        [HiddenIf(nameof(GlowOnPress), Is.False)]
+        [FloatSlider(0.05f, 2f, 0.01f)]
+        public float GlowDecay = 0.3f;
+
+        [DataInput(130)]
+        [Label("Text エフェクト (VMagicMirror)")]
+        [Description("押した場所から文字が飛び出します。発光と同時に使えます。")]
+        public bool TextEffectEnabled = false;
+
+        [DataInput(131)]
+        [Label("表示する文字")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        public VmmTextGlyphMode TextEffectGlyphs = VmmTextGlyphMode.Random;
+
+        [DataInput(132)]
+        [Label("文字の色")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        public Color TextEffectColor = new Color(0f, 1f, 1f, 1f);
+
+        [DataInput(133)]
+        [Label("文字の不透明度")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float TextEffectOpacity = 0.62f;
+
+        [DataInput(134)]
+        [Label("文字の大きさ (m)")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        [FloatSlider(0.005f, 0.15f, 0.001f)]
+        public float TextEffectSize = 0.03f;
+
+        [DataInput(135)]
+        [Label("飛ぶ速さ (m/秒)")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        [FloatSlider(0f, 3f, 0.01f)]
+        public float TextEffectSpeed = 0.5f;
+
+        [DataInput(136)]
+        [Label("表示時間 (秒)")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        [FloatSlider(0.1f, 3f, 0.05f)]
+        public float TextEffectLifetime = 0.4f;
+
+        [DataInput(137)]
+        [Label("1回に出す文字数")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        [IntegerSlider(1, 20)]
+        public int TextEffectCount = 5;
+
+        [DataInput(138)]
+        [Label("広がる角度 (度)")]
+        [HiddenIf(nameof(TextEffectEnabled), Is.False)]
+        [FloatSlider(0f, 90f, 1f)]
+        public float TextEffectSpread = 20f;
+
+        private VmmTextEffect _textEffect;
+
+        /// <summary>Emit the VMM "Text" effect (if enabled). <paramref name="pressedLabel"/> is shown in "Pressed" glyph mode.</summary>
+        protected void EmitTextEffect(Vector3 worldPosition, Vector3 up, string pressedLabel)
+        {
+            if (!TextEffectEnabled || !IsUsable) return;
+            if (_textEffect == null) _textEffect = new VmmTextEffect("VMM Text Effect (" + Name + ")");
+            var glyph = TextEffectGlyphs == VmmTextGlyphMode.Pressed && !string.IsNullOrEmpty(pressedLabel)
+                ? pressedLabel
+                : VmmTextEffect.RandomGlyph();
+            var s = WorldScale;
+            _textEffect.Emit(worldPosition, up, glyph, new VmmTextEffectSettings
+            {
+                Color = VmmMath.WithAlpha(TextEffectColor, TextEffectOpacity),
+                Size = TextEffectSize * s,
+                Speed = TextEffectSpeed * s,
+                Lifetime = TextEffectLifetime,
+                Count = TextEffectCount,
+                Spread = TextEffectSpread,
+            });
+        }
 
         // Bumped when default values change, so settings saved with old defaults can be upgraded (see MigrateFrom).
         [DataInput(999)]
@@ -208,14 +291,20 @@ namespace VmmDevices
             foreach (var p in Parts)
             {
                 p.Tick(dt, GlowDecay);
+                if (!GlowOnPress) p.Glow = 0f;
                 p.Apply(Block, GetSlotColor(p.ColorSlot), glow, force, shadeFactor);
             }
+
+            _textEffect?.Update(dt);
+            if (!TextEffectEnabled) _textEffect?.Clear();
 
             OnDeviceUpdate(dt);
         }
 
         protected override void OnDestroy()
         {
+            _textEffect?.Dispose();
+            _textEffect = null;
             Parts.Clear();
             if (SharedMaterial != null) Object.Destroy(SharedMaterial);
             SharedMaterial = null;

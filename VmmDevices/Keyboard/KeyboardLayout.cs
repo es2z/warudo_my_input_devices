@@ -9,7 +9,7 @@ using Warudo.Plugins.Core.Events;
 
 namespace VmmDevices
 {
-    public enum VmmKeyboardLayout
+    public enum VmmKeyboardLayoutType
     {
         [Label("コンパクト (テンキー・ナビキーなし / 矢印あり)")] Compact,
         [Label("テンキーレス (ナビキーあり)")] Tenkeyless,
@@ -78,10 +78,10 @@ namespace VmmDevices
 
         public static bool IsLeftHandFinger(int finger) => finger < 5;
 
-        public static List<KeyDef> Build(VmmKeyboardLayout layout)
+        public static List<KeyDef> Build(VmmKeyboardLayoutType layout)
         {
             var keys = new List<KeyDef>();
-            var compact = layout == VmmKeyboardLayout.Compact;
+            var compact = layout == VmmKeyboardLayoutType.Compact;
 
             // ---- main block (15u wide) ----
             Row(keys, 5, 0f, ("Escape", 1f), (null, 1f), ("F1", 1f), ("F2", 1f), ("F3", 1f), ("F4", 1f), (null, 0.5f),
@@ -118,7 +118,7 @@ namespace VmmDevices
                 Row(keys, 0, nav, ("Left", 1f), ("Down", 1f), ("Right", 1f));
             }
 
-            if (layout == VmmKeyboardLayout.Full)
+            if (layout == VmmKeyboardLayoutType.Full)
             {
                 const float pad = 18.5f;
                 Row(keys, 4, pad, ("NumLock", 1f), ("NumPadDivide", 1f), ("NumPadMultiply", 1f), ("NumPadSubtract", 1f));

@@ -24,7 +24,7 @@ namespace VmmDevices
         protected override GameObject CreateGameObject()
         {
             var go = new GameObject("VMM Hand Target");
-            _visualMaterial = VmmMaterials.CreateTransparent(VmmShaderMode.Auto, out _);
+            _visualMaterial = VmmMaterials.CreateTransparent(VmmShaderType.Auto, out _);
             if (_visualMaterial != null && _visualMaterial.HasProperty(VmmMaterials.ColorId))
             {
                 _visualMaterial.SetColor(VmmMaterials.ColorId, new Color(1f, 0.3f, 0.6f, 0.8f));

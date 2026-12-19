@@ -12,7 +12,7 @@ namespace VmmDevices
         public const string Category = "VMM Devices";
     }
 
-    public enum VmmShaderMode
+    public enum VmmShaderType
     {
         [Label("自動 (デバイスに合わせて選ぶ)")] Auto,
         [Label("UniGLTF/UniUnlit (陰影なし)")] UniUnlit,
@@ -48,14 +48,14 @@ namespace VmmDevices
 
         private static readonly Dictionary<PrimitiveType, Mesh> MeshCache = new Dictionary<PrimitiveType, Mesh>();
 
-        public static Material CreateTransparent(VmmShaderMode mode, out string shaderName) =>
+        public static Material CreateTransparent(VmmShaderType mode, out string shaderName) =>
             CreateTransparent(mode, null, out shaderName);
 
         /// <param name="autoPreference">Shaders to try first when <paramref name="mode"/> is Auto.</param>
-        public static Material CreateTransparent(VmmShaderMode mode, string[] autoPreference, out string shaderName)
+        public static Material CreateTransparent(VmmShaderType mode, string[] autoPreference, out string shaderName)
         {
             var candidates = new List<string>();
-            if (mode == VmmShaderMode.Auto && autoPreference != null) candidates.AddRange(autoPreference);
+            if (mode == VmmShaderType.Auto && autoPreference != null) candidates.AddRange(autoPreference);
             candidates.AddRange(Candidates(mode));
             foreach (var name in candidates)
             {
@@ -71,20 +71,20 @@ namespace VmmDevices
             return null;
         }
 
-        private static IEnumerable<string> Candidates(VmmShaderMode mode)
+        private static IEnumerable<string> Candidates(VmmShaderType mode)
         {
             switch (mode)
             {
-                case VmmShaderMode.UniUnlit:
+                case VmmShaderType.UniUnlit:
                     yield return "UniGLTF/UniUnlit";
                     break;
-                case VmmShaderMode.Sprites:
+                case VmmShaderType.Sprites:
                     yield return "Sprites/Default";
                     break;
-                case VmmShaderMode.Standard:
+                case VmmShaderType.Standard:
                     yield return "Standard";
                     break;
-                case VmmShaderMode.MToon:
+                case VmmShaderType.MToon:
                     yield return "VRM/MToon";
                     break;
             }
