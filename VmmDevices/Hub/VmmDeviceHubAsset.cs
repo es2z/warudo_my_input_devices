@@ -1030,6 +1030,8 @@ namespace VmmDevices
 
         private void ReleaseCharacter()
         {
+            // When a scene is closed the character may already be destroyed (its data ports cleared): nothing to undo.
+            if (Character == null || !Character.Active) return;
             foreach (var hand in new[] { _left, _right })
             {
                 var ik = OwnedLimb(hand);
@@ -1043,7 +1045,14 @@ namespace VmmDevices
                 // (On hot reload the scene is serialized before this runs, so the new hub still sees "owned".)
                 if (IsPoseOwned(hand) && hand.AppliedPoseEnabled)
                 {
-                    SetHandPose(hand, false, hand.AppliedPose);
+                    try
+                    {
+                        SetHandPose(hand, false, hand.AppliedPose);
+                    }
+                    catch (System.Exception e)
+                    {
+                        Log.Error("VMM Devices: could not reset hand pose on release", e);
+                    }
                 }
             }
         }

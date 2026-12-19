@@ -110,10 +110,16 @@ namespace VmmDevices
 
         // ---- part colours (body = 基本色) -------------------------------------------------------
 
-        [DataInput(230)]
+        [DataInput(229)]
         [Section("パーツの色 (本体は「基本色」)")]
         [HiddenIf(nameof(HidePartColors))]
-        [Label("アクセント (VMM: 上部の白いパーツ / シンプル: タッチパッド)")]
+        [Label("前面パーツも本体と同じ色にする")]
+        [Description("VMM モデルの L1/R1 の間にある前面パーツ (シンプルではタッチパッド) を、基本色で塗ります。オフにすると下の「アクセント」で別の色にできます。")]
+        public bool AccentFollowsBody = true;
+
+        [DataInput(230)]
+        [HiddenIf(nameof(HideAccentColor))]
+        [Label("アクセント (L1/R1 の間の前面パーツ / シンプル: タッチパッド)")]
         public Color AccentColor = new Color(1f, 1f, 1f, 1f);
 
         [DataInput(231)]
@@ -277,6 +283,7 @@ namespace VmmDevices
         protected bool HidePropOptions() => ModelStyle != VmmGamepadModelStyle.Prop;
         protected bool HidePartColors() => ModelStyle == VmmGamepadModelStyle.Prop;
         protected bool HideIndividualFaceColors() => HidePartColors() || !IndividualFaceButtonColors;
+        protected bool HideAccentColor() => HidePartColors() || AccentFollowsBody;
 
         protected override Vector3 DefaultLocalPosition => new Vector3(0f, 1.0f, 0.24f); // VMM GamepadProvider.basePosition
         protected override Vector3 DefaultLocalEuler => new Vector3(-15f, 0f, 0f);
@@ -291,7 +298,7 @@ namespace VmmDevices
             Color c;
             switch (slot)
             {
-                case SlotAccent: c = AccentColor; break;
+                case SlotAccent: c = AccentFollowsBody ? BaseColor : AccentColor; break;
                 case SlotStick: c = StickColor; break;
                 case SlotStickBase:
                 case SlotDPadBase: c = StickBaseColor; break;
@@ -313,7 +320,7 @@ namespace VmmDevices
         {
             unchecked
             {
-                var h = AccentColor.GetHashCode();
+                var h = AccentColor.GetHashCode() * 2 + (AccentFollowsBody ? 1 : 0);
                 h = h * 31 + StickColor.GetHashCode();
                 h = h * 31 + StickBaseColor.GetHashCode();
                 h = h * 31 + DPadColor.GetHashCode();

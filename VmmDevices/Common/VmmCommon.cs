@@ -142,8 +142,8 @@ namespace VmmDevices
                     m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
                     m.SetFloat("_ShadeToony", 0.9f);
                     m.SetFloat("_ShadeShift", 0.1f); // more of the surface counts as lit
-                    m.SetFloat("_LightColorAttenuation", 0f);
-                    m.SetFloat("_IndirectLightIntensity", 0.2f);
+                    m.SetFloat("_LightColorAttenuation", 1f); // keep the chosen colour: use the light's brightness, not its hue
+                    m.SetFloat("_IndirectLightIntensity", 0.1f); // ambient (often bluish) barely tints
                     m.SetFloat("_OutlineWidthMode", 0f);
                     m.renderQueue = (int)RenderQueue.Transparent;
                     break;
