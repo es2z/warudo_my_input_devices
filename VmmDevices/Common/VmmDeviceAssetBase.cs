@@ -1,0 +1,215 @@
+// VmmDevices - shared base for the floating translucent devices.
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using Warudo.Core.Attributes;
+using Warudo.Plugins.Core.Assets;
+using Warudo.Plugins.Core.Assets.Character;
+
+namespace VmmDevices
+{
+    public abstract class VmmDeviceAssetBase : GameObjectAsset
+    {
+        [Markdown(5)]
+        public string ShaderStatus = "";
+
+        [DataInput(100)]
+        [Section("見た目")]
+        [Label("基本色")]
+        public Color BaseColor = new Color(0.55f, 0.82f, 1f, 1f);
+
+        [DataInput(101)]
+        [Label("不透明度")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float Opacity = 0.35f;
+
+        [DataInput(102)]
+        [Label("発光色")]
+        public Color GlowColor = new Color(1f, 0.9f, 0.45f, 1f);
+
+        [DataInput(103)]
+        [Label("発光の不透明度")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float GlowOpacity = 0.9f;
+
+        [DataInput(104)]
+        [Label("発光が消えるまでの秒数")]
+        [FloatSlider(0.05f, 2f, 0.01f)]
+        public float GlowDecay = 0.3f;
+
+        [DataInput(105)]
+        [Label("シェーダー")]
+        [Description("半透明表示に使うシェーダー。表示がおかしい場合は切り替えてください。")]
+        public VmmShaderMode ShaderMode = VmmShaderMode.Auto;
+
+        protected Material SharedMaterial;
+        protected readonly List<VmmGlowPart> Parts = new List<VmmGlowPart>();
+        protected readonly MaterialPropertyBlock Block = new MaterialPropertyBlock();
+        protected Transform ModelRoot;
+
+        private VmmShaderMode _builtShaderMode;
+        private int _appearanceHash;
+        private int _layoutHash;
+
+        /// <summary>Default pose relative to the character root when the user adds the asset.</summary>
+        protected abstract Vector3 DefaultLocalPosition { get; }
+        protected virtual Vector3 DefaultLocalEuler => Vector3.zero;
+        protected virtual float DefaultScale => 1f;
+
+        /// <summary>Build renderers under <paramref name="root"/> (local space). Use AddPart().</summary>
+        protected abstract void BuildModel(Transform root);
+
+        /// <summary>Base color (alpha already applied) for a color slot.</summary>
+        protected virtual Color GetSlotColor(int slot) => VmmMath.WithAlpha(BaseColor, Opacity);
+
+        /// <summary>Hash of extra appearance inputs (subclass colors etc.).</summary>
+        protected virtual int ExtraAppearanceHash() => 0;
+
+        /// <summary>Hash of inputs that require rebuilding the model.</summary>
+        protected virtual int LayoutHash() => 0;
+
+        protected virtual void OnDeviceUpdate(float dt)
+        {
+        }
+
+        protected override GameObject CreateGameObject()
+        {
+            var root = new GameObject("VMM " + GetType().Name);
+            CreateMaterial();
+            ModelRoot = new GameObject("Model").transform;
+            ModelRoot.SetParent(root.transform, false);
+            BuildModel(ModelRoot);
+            _layoutHash = LayoutHash();
+            _appearanceHash = 0;
+            return root;
+        }
+
+        protected MeshRenderer AddPart(string name, Transform parent, PrimitiveType type,
+            Vector3 localPosition, Vector3 localEuler, Vector3 localScale, int colorSlot, out VmmGlowPart part)
+        {
+            var mr = VmmMaterials.CreatePart(name, parent, type, localPosition, localEuler, localScale, SharedMaterial);
+            part = new VmmGlowPart(mr, colorSlot);
+            Parts.Add(part);
+            return mr;
+        }
+
+        protected MeshRenderer AddPart(string name, Transform parent, PrimitiveType type,
+            Vector3 localPosition, Vector3 localEuler, Vector3 localScale, int colorSlot = 0)
+            => AddPart(name, parent, type, localPosition, localEuler, localScale, colorSlot, out _);
+
+        private void CreateMaterial()
+        {
+            if (SharedMaterial != null) Object.Destroy(SharedMaterial);
+            SharedMaterial = VmmMaterials.CreateTransparent(ShaderMode, out var shaderName);
+            _builtShaderMode = ShaderMode;
+            ShaderStatus = "使用中のシェーダー: `" + shaderName + "`";
+            foreach (var p in Parts)
+            {
+                if (p.Renderer != null) p.Renderer.sharedMaterial = SharedMaterial;
+            }
+        }
+
+        private void RebuildModel()
+        {
+            Parts.Clear();
+            if (ModelRoot != null) Object.Destroy(ModelRoot.gameObject);
+            ModelRoot = new GameObject("Model").transform;
+            ModelRoot.SetParent(GameObject.transform, false);
+            BuildModel(ModelRoot);
+            _appearanceHash = 0;
+        }
+
+        private int AppearanceHash()
+        {
+            unchecked
+            {
+                var h = 17;
+                h = h * 31 + BaseColor.GetHashCode();
+                h = h * 31 + Opacity.GetHashCode();
+                h = h * 31 + GlowColor.GetHashCode();
+                h = h * 31 + GlowOpacity.GetHashCode();
+                h = h * 31 + ExtraAppearanceHash();
+                return h;
+            }
+        }
+
+        public override void OnUpdate()
+        {
+            base.OnUpdate();
+            if (!Active || GameObject == null) return;
+
+            if (_builtShaderMode != ShaderMode)
+            {
+                CreateMaterial();
+                BroadcastDataInput(nameof(ShaderStatus));
+                _appearanceHash = 0;
+            }
+
+            var layout = LayoutHash();
+            if (layout != _layoutHash)
+            {
+                _layoutHash = layout;
+                RebuildModel();
+            }
+
+            var appearance = AppearanceHash();
+            var force = appearance != _appearanceHash;
+            _appearanceHash = appearance;
+
+            var dt = Time.deltaTime;
+            var glow = VmmMath.WithAlpha(GlowColor, GlowOpacity);
+            foreach (var p in Parts)
+            {
+                p.Tick(dt, GlowDecay);
+                p.Apply(Block, GetSlotColor(p.ColorSlot), glow, force);
+            }
+
+            OnDeviceUpdate(dt);
+        }
+
+        protected override void OnDestroy()
+        {
+            Parts.Clear();
+            if (SharedMaterial != null) Object.Destroy(SharedMaterial);
+            SharedMaterial = null;
+            base.OnDestroy();
+        }
+
+        public override void OnUserAddToScene()
+        {
+            base.OnUserAddToScene();
+            PlaceInFrontOfCharacter();
+        }
+
+        [Trigger(6)]
+        [Label("キャラクターの前の初期位置に戻す")]
+        public void PlaceInFrontOfCharacter()
+        {
+            var character = Scene?.GetAssets<CharacterAsset>().FirstOrDefault(c => c.Active && c.GameObject != null);
+            var basePos = Vector3.zero;
+            var baseRot = Quaternion.identity;
+            if (character != null)
+            {
+                basePos = character.GameObject.transform.position;
+                baseRot = character.GameObject.transform.rotation;
+            }
+
+            if (Transform == null) return;
+            Transform.Position = basePos + baseRot * DefaultLocalPosition;
+            Transform.Rotation = (baseRot * Quaternion.Euler(DefaultLocalEuler)).eulerAngles;
+            Transform.Scale = Vector3.one * DefaultScale;
+            if (GameObject != null) Transform.ApplyAsLocalTransform(GameObject.transform);
+            BroadcastDataInput(nameof(Transform));
+        }
+
+        // ---- helpers for the hub -------------------------------------------------------------
+
+        public Transform Root => GameObject != null ? GameObject.transform : null;
+        public bool IsUsable => Active && Enabled && GameObject != null;
+        public Quaternion WorldRotation => Root != null ? Root.rotation : Quaternion.identity;
+        public Vector3 Up => Root != null ? Root.up : Vector3.up;
+        public Vector3 Forward => Root != null ? Root.forward : Vector3.forward;
+        public Vector3 Right => Root != null ? Root.right : Vector3.right;
+        public float WorldScale => Root != null ? Root.lossyScale.x : 1f;
+    }
+}

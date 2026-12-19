@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Type-check project for the VmmDevices Playground scripts.
+  It is NOT deployed to Warudo (deploy.ps1 copies only *.cs).
+  References mirror Warudo's Playground compiler reference list
+  (Warudo.Plugins.Core.Utils.HotReloadScriptMonitor.InternalAssemblies),
+  so anything that builds here should also compile inside Warudo.
+  Run:  dotnet build VmmDevices.csproj
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <NoWarn>$(NoWarn);CS0649;CS0414;MSB3277</NoWarn>
+    <WarudoManaged Condition="'$(WarudoManaged)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Warudo\Warudo_Data\Managed</WarudoManaged>
+    <PlaygroundRefs>ALINE;Animancer;Assembly-CSharp;AudioStream;AudioStreamSupport;Autodesk.Fbx;AVProVideo.Runtime;BezierSolution.Runtime;Cinemachine;CSCore;DOTween;DOTween.Modules;EmbedIO;Heathen.Core;Heathen.Steamworks;MagicaCloth;MessagePack;MessagePack.Annotations;MathNet.Numerics;NLayer;Newtonsoft.Json;NiloToon.NiloToonURP.Runtime;Popcron.Gizmos;PusherClient;RealisticEyeMovements;Rokoko;RootMotion;RtMidi.Runtime;Swan.Lite;RuntimeSceneGizmo.Runtime;SteamVR;TransformGizmo;ULAR;UMod;UMod-Interface;UMod-Shared;uLipSync.Runtime;uOSC.Runtime;UniGLTF;UniHumanoid;UniTask;UniTask.DOTween;UniTask.Linq;UnityEngine.JSONSerializeModule;Unity.Collections;Unity.Mathematics;Unity.RenderPipelines.Core.Runtime;Unity.RenderPipelines.Universal.Runtime;Unity.WebP;Unity.WebRTC;UnityEngine.ImageConversionModule;UnityEngine.InputLegacyModule;UnityEngine.TextRenderingModule;UnityEngine.UnityWebRequestModule;UnityEngine.UnityWebRequestTextureModule;UnityEngine.XRModule;Unity.XR.OpenVR;Unity.XR.Management;UnityGifDecoder;Vexe.Fast.Reflection;VRM;VRM10;VRM.QuickMetaLoader;Vuplex.WebView;Warudo.Core;Warudo.Plugins.Core;ZibraAILiquid;LeapMotion.LeapCSharp;Ultraleap.Tracking.Core;Ultraleap.Tracking.Hands;Unity.Services.Analytics;Unity.InputSystem;Unity.Timeline;UnityEngine.DirectorModule;UnityEngine.AnimationModule;UnityEngine.CoreModule;YamlDotNet;Lattice.Runtime;FMODUnity;FMODUnityResonance;DeviceId;UnityEngine.TerrainModule;ViconPluginUtils</PlaygroundRefs>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="**\*.cs" Exclude="bin\**;obj\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <_PlaygroundRef Include="$(PlaygroundRefs)" />
+    <Reference Include="@(_PlaygroundRef->'$(WarudoManaged)\%(Identity).dll')" Private="false" />
+    <!-- Listed as "WebsocketSharp" in Playground's list (bundled reference asset); on disk it is websocket-sharp.dll.
+         Needed because Warudo.Core.Server.Service derives from WebSocketBehavior. -->
+    <Reference Include="$(WarudoManaged)\websocket-sharp.dll" Private="false" />
+  </ItemGroup>
+</Project>

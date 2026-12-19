@@ -1,0 +1,922 @@
+// VmmDevices hub: per-hand state machine (port of VMagicMirror HandIKIntegrator behaviour).
+//
+//  Rest      : IK weight 0 -> the character's idle animation (standing pose) shows.
+//  Keyboard  : wrist goes to the typed key (VMM TypingHandIKGenerator-like key down/up motion).
+//  Touchpad  : right wrist follows the virtual finger on the pad (relative mouse movement).
+//  Gamepad   : both wrists go to the floating gamepad's grips (the pad itself does not move).
+//  Tracked   : MediaPipe sees the hand -> release the device, tracking has priority.
+//
+// IK is applied through Character > Body IK > Left/Right Hand (IkTarget = VmmHandTargetAsset, weights driven here).
+// The stock "Pose Tracking - MediaPipe" blueprint multiplies those weights by (1 - handTracked), so tracking
+// always wins without any blueprint change.
+using System.Linq;
+using System.Text;
+using Cysharp.Threading.Tasks;
+using UnityEngine;
+using Warudo.Core;
+using Warudo.Core.Attributes;
+using Warudo.Core.Scenes;
+using Warudo.Core.Server;
+using Warudo.Core.Utils;
+using Warudo.Plugins.Core.Assets.Character;
+using Warudo.Plugins.Core.Events;
+using Warudo.Plugins.MediaPipe.Assets;
+
+namespace VmmDevices
+{
+    public enum VmmHandMode
+    {
+        Rest,
+        Keyboard,
+        Touchpad,
+        Gamepad,
+        Tracked,
+    }
+
+    [AssetType(Id = "8de5afa5-e776-4a7f-b9d8-a47b6c380350", Title = "VMM デバイス制御 (Hub)", Category = VmmConst.Category)]
+    public class VmmDeviceHubAsset : Asset
+    {
+        private const string HandPoseRoot = "character-animation://resources/Animations/Handy Poses/";
+
+        [Markdown(0)]
+        public string Status = "「セットアップ」を押してください。";
+
+        // ---- connections ---------------------------------------------------------------------
+
+        [DataInput(10)]
+        [Section("接続")]
+        [Label("キャラクター")]
+        public CharacterAsset Character;
+
+        [DataInput(11)]
+        [Label("MediaPipe トラッカー")]
+        [Description("カメラに手が映ったら、デバイスから手を離してハンドトラッキングを優先します。")]
+        public MediaPipeTrackerAsset Tracker;
+
+        [DataInput(12)]
+        [Label("キーボード")]
+        public VmmKeyboardAsset Keyboard;
+
+        [DataInput(13)]
+        [Label("タッチパッド")]
+        public VmmTouchpadAsset Touchpad;
+
+        [DataInput(14)]
+        [Label("ゲームパッド")]
+        public VmmGamepadAsset Gamepad;
+
+        [DataInput(15)]
+        [Label("左手IKターゲット")]
+        public VmmHandTargetAsset LeftHandTarget;
+
+        [DataInput(16)]
+        [Label("右手IKターゲット")]
+        public VmmHandTargetAsset RightHandTarget;
+
+        [Trigger(17)]
+        [Label("セットアップ (自動設定)")]
+        [Description("足りないデバイスと手のIKターゲットを作り、キャラクターの手IKのターゲットを VMM に切り替えます(他のターゲットが設定されていても上書きします)。")]
+        public void Setup()
+        {
+            if (Scene == null) return;
+            var errors = new StringBuilder();
+
+            // Hand targets + character IK first: they are what makes the hands move.
+            Step(errors, "参照の自動設定", () => AutoBindReferences(createMissingTargets: true, immediate: true));
+            Step(errors, "キーボード", () => { if (Keyboard == null) SetRef(nameof(Keyboard), FindOrCreateDevice<VmmKeyboardAsset>("VMM キーボード")); });
+            Step(errors, "タッチパッド", () => { if (Touchpad == null) SetRef(nameof(Touchpad), FindOrCreateDevice<VmmTouchpadAsset>("VMM タッチパッド")); });
+            Step(errors, "ゲームパッド", () => { if (Gamepad == null) SetRef(nameof(Gamepad), FindOrCreateDevice<VmmGamepadAsset>("VMM ゲームパッド")); });
+            Step(errors, "キャラクターの手IK", () =>
+            {
+                if (Character == null) throw new System.Exception("キャラクターが見つかりません。");
+                ClaimLimb(Character.LeftHandIK, LeftHandTarget, force: true);
+                ClaimLimb(Character.RightHandIK, RightHandTarget, force: true);
+            });
+
+            Context.Service?.BroadcastOpenedScene();
+            if (errors.Length == 0)
+            {
+                Context.Service?.Toast(ToastSeverity.Success, "VMM Devices", "セットアップしました。");
+            }
+            else
+            {
+                Context.Service?.Toast(ToastSeverity.Error, "VMM Devices", "セットアップの一部に失敗しました。", errors.ToString());
+            }
+        }
+
+        private static void Step(StringBuilder errors, string name, System.Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (System.Exception e)
+            {
+                errors.Append(name).Append(": ").Append(e.Message).Append('\n');
+                Log.UserError("VMM Devices: Setup step failed: " + name, e);
+            }
+        }
+
+        // ---- timing --------------------------------------------------------------------------
+
+        [DataInput(30)]
+        [Section("タイミング")]
+        [Label("無操作で手を下ろすまでの秒数")]
+        [FloatSlider(1f, 60f, 0.5f)]
+        public float IdleTimeout = 10.5f;
+
+        [DataInput(31)]
+        [Label("手を下ろすのにかける秒数")]
+        [FloatSlider(0.1f, 5f, 0.05f)]
+        public float HandDownDuration = 2f;
+
+        [DataInput(32)]
+        [Label("手を伸ばすのにかける秒数")]
+        [FloatSlider(0.05f, 2f, 0.05f)]
+        public float HandUpDuration = 0.4f;
+
+        [DataInput(33)]
+        [Label("デバイス間の移動にかける秒数")]
+        [FloatSlider(0.05f, 1f, 0.01f)]
+        public float SwitchBlendDuration = 0.25f;
+
+        [DataInput(34)]
+        [Label("デバイス切り替えのクールダウン (秒)")]
+        [FloatSlider(0f, 1f, 0.05f)]
+        public float SwitchCooldown = 0.3f;
+
+        [DataInput(35)]
+        [Label("ハンドトラッキングを優先する")]
+        public bool PrioritizeHandTracking = true;
+
+        // ---- IK ------------------------------------------------------------------------------
+
+        [DataInput(50)]
+        [Section("IK")]
+        [Label("位置ウェイト")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float MaxPositionWeight = 1f;
+
+        [DataInput(51)]
+        [Label("回転ウェイト")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float MaxRotationWeight = 1f;
+
+        // ---- finger poses --------------------------------------------------------------------
+
+        [DataInput(60)]
+        [Section("指のポーズ")]
+        [Label("デバイスに合わせて指のポーズを切り替える")]
+        public bool ApplyHandPoses = true;
+
+        [DataInput(61)]
+        [Label("キーボード")]
+        [AutoCompleteResource("CharacterHandPose")]
+        public string KeyboardHandPose = HandPoseRoot + "Idle";
+
+        [DataInput(62)]
+        [Label("タッチパッド")]
+        [AutoCompleteResource("CharacterHandPose")]
+        public string TouchpadHandPose = HandPoseRoot + "Point 1";
+
+        [DataInput(63)]
+        [Label("ゲームパッド")]
+        [AutoCompleteResource("CharacterHandPose")]
+        public string GamepadHandPose = HandPoseRoot + "Hold 1";
+
+        // ---- typing / touchpad / gamepad tuning ----------------------------------------------
+
+        [DataInput(70)]
+        [Section("手の位置の調整")]
+        [Label("手首から指先までの長さ (m)")]
+        [FloatSlider(0f, 0.3f, 0.005f)]
+        public float HandToTipLength = 0.12f;
+
+        [DataInput(71)]
+        [Label("キーボード上の手の高さ (m)")]
+        [FloatSlider(0f, 0.15f, 0.005f)]
+        public float KeyboardHandHeight = 0.03f;
+
+        [DataInput(72)]
+        [Label("打鍵後に手を浮かせる高さ (m)")]
+        [FloatSlider(0f, 0.1f, 0.005f)]
+        public float KeyUpLift = 0.02f;
+
+        [DataInput(73)]
+        [Label("打鍵モーションの秒数")]
+        [FloatSlider(0.03f, 0.5f, 0.01f)]
+        public float KeyMotionDuration = 0.12f;
+
+        [DataInput(74)]
+        [Label("キーボード: 左手の回転補正")]
+        public Vector3 KeyboardLeftRotationOffset = Vector3.zero;
+
+        [DataInput(75)]
+        [Label("キーボード: 右手の回転補正")]
+        public Vector3 KeyboardRightRotationOffset = Vector3.zero;
+
+        [DataInput(76)]
+        [Label("タッチパッド上の手の高さ (m)")]
+        [FloatSlider(0f, 0.15f, 0.005f)]
+        public float TouchpadHandHeight = 0.03f;
+
+        [DataInput(77)]
+        [Label("クリック時に手を下げる量 (m)")]
+        [FloatSlider(0f, 0.03f, 0.001f)]
+        public float ClickDip = 0.006f;
+
+        [DataInput(78)]
+        [Label("タッチパッド: 右手の回転補正")]
+        public Vector3 TouchpadRotationOffset = Vector3.zero;
+
+        [DataInput(79)]
+        [Label("タッチパッドの指への追従速度")]
+        [FloatSlider(1f, 40f, 0.5f)]
+        public float TouchpadFollowSpeed = 12f;
+
+        [DataInput(80)]
+        [Label("ボタンを押したときに手を下げる量 (m)")]
+        [FloatSlider(0f, 0.03f, 0.001f)]
+        public float GamepadButtonDip = 0.01f;
+
+        // Persisted so a hand pose we enabled is turned off again after a scene reload / hot reload.
+        [DataInput(90)]
+        [Hidden]
+        public bool LeftHandPoseOwned;
+
+        [DataInput(91)]
+        [Hidden]
+        public bool RightHandPoseOwned;
+
+        // ---- runtime state -------------------------------------------------------------------
+
+        private sealed class HandState
+        {
+            public bool IsLeft;
+            public VmmHandMode Mode = VmmHandMode.Rest;
+            public float SwitchTime = -100f;
+            public float LastInputTime = -100f;
+            public bool Lowering;
+            public float RawWeight;
+            public bool BlendFromPrev;
+            public Vector3 PrevPos;
+            public Quaternion PrevRot = Quaternion.identity;
+            public Vector3 OutPos;
+            public Quaternion OutRot = Quaternion.identity;
+
+            // keyboard
+            public string CurrentKey;
+            public Vector3 TypeFrom, TypeTo, TypePos;
+            public Quaternion TypeFromRot = Quaternion.identity, TypeToRot = Quaternion.identity, TypeRot = Quaternion.identity;
+            public float TypeStart = -100f;
+            public bool TypeIsDown;
+            public bool TypeHop;
+
+            // touchpad
+            public Vector3 PadPos;
+            public Quaternion PadRot = Quaternion.identity;
+
+            // gamepad
+            public float ThumbDip;
+
+            // finger pose bookkeeping
+            public string AppliedPose;
+            public bool AppliedPoseEnabled;
+            public bool PoseStateLoaded;
+        }
+
+        private readonly HandState _left = new HandState { IsLeft = true };
+        private readonly HandState _right = new HandState { IsLeft = false };
+        private float _externalLeftTrackedUntil = -1f;
+        private float _externalRightTrackedUntil = -1f;
+        private float _statusTimer;
+        private float _autoBindTimer;
+        private bool _autoCreatedTargets;
+        private string _lastStatus;
+        private int _keyEvents;
+        private int _mouseEvents;
+
+        private bool IsKeyboardUsable => Keyboard != null && Keyboard.IsUsable;
+        private bool IsTouchpadUsable => Touchpad != null && Touchpad.IsUsable;
+        private bool IsGamepadUsable => Gamepad != null && Gamepad.IsUsable;
+
+        private static bool IsDevice(VmmHandMode m) =>
+            m == VmmHandMode.Keyboard || m == VmmHandMode.Touchpad || m == VmmHandMode.Gamepad;
+
+        // ---- lifecycle -----------------------------------------------------------------------
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            Subscribe<KeystrokePressedEvent>(OnKeyPressed);
+            Subscribe<KeystrokeReleasedEvent>(OnKeyReleased);
+            Subscribe<MouseMovedEvent>(OnMouseMoved);
+            Subscribe<MousePressedEvent>(_ => OnMouseButton(true));
+            Subscribe<MouseReleasedEvent>(_ => OnMouseButton(false));
+            SetActive(true);
+        }
+
+        protected override void OnDestroy()
+        {
+            ReleaseCharacter();
+            base.OnDestroy();
+        }
+
+        public override void OnPreUpdate()
+        {
+            base.OnPreUpdate();
+            if (!Active) return;
+
+            var now = Time.time;
+            var dt = Time.deltaTime;
+
+            _autoBindTimer -= dt;
+            if (_autoBindTimer <= 0f)
+            {
+                _autoBindTimer = 1f;
+                try
+                {
+                    AutoBindReferences(createMissingTargets: !_autoCreatedTargets, immediate: false);
+                    _autoCreatedTargets = true;
+                }
+                catch (System.Exception e)
+                {
+                    Log.Error("VMM Devices: auto-bind failed", e);
+                }
+            }
+
+            UpdateTracking(_left, now);
+            UpdateTracking(_right, now);
+            PollGamepad(now);
+
+            UpdateHand(_left, now, dt);
+            UpdateHand(_right, now, dt);
+
+            ApplyToCharacter(_left);
+            ApplyToCharacter(_right);
+
+            if (Touchpad != null) Touchpad.HandOnPad = _right.Mode == VmmHandMode.Touchpad && _right.RawWeight > 0.05f;
+
+            UpdateStatus(dt);
+        }
+
+        // ---- public API (nodes) --------------------------------------------------------------
+
+        /// <summary>Report hand tracking from another tracker (keeps the flag for 0.3 s).</summary>
+        public void ReportHandTracked(bool left, bool right)
+        {
+            var until = Time.time + 0.3f;
+            if (left) _externalLeftTrackedUntil = until;
+            if (right) _externalRightTrackedUntil = until;
+        }
+
+        // ---- input events --------------------------------------------------------------------
+
+        private void OnKeyPressed(KeystrokePressedEvent e)
+        {
+            _keyEvents++;
+            if (!IsKeyboardUsable) return;
+            var name = Keyboard.ResolveKeyDown(e.Keystroke);
+            if (!Keyboard.TryGetKey(name, out var key)) return;
+
+            Keyboard.Flash(key);
+            var hand = key.IsLeftHand ? _left : _right;
+            var wasKeyboard = hand.Mode == VmmHandMode.Keyboard;
+            if (!Request(hand, VmmHandMode.Keyboard, Time.time)) return;
+            StartKeyMotion(hand, key, true, !wasKeyboard);
+        }
+
+        private void OnKeyReleased(KeystrokeReleasedEvent e)
+        {
+            if (!IsKeyboardUsable) return;
+            var name = Keyboard.ResolveKeyUp(e.Keystroke);
+            if (!Keyboard.TryGetKey(name, out var key)) return;
+
+            var hand = key.IsLeftHand ? _left : _right;
+            if (hand.Mode != VmmHandMode.Keyboard || hand.CurrentKey != name) return;
+            Request(hand, VmmHandMode.Keyboard, Time.time); // refresh idle timer
+            StartKeyMotion(hand, key, false, false);
+        }
+
+        private void OnMouseMoved(MouseMovedEvent e)
+        {
+            _mouseEvents++;
+            if (!IsTouchpadUsable) return;
+            if (!Touchpad.OnMouseMoved(e.X, e.Y)) return;
+            EngageTouchpad();
+        }
+
+        private void OnMouseButton(bool pressed)
+        {
+            if (!IsTouchpadUsable) return;
+            Touchpad.SetPressed(pressed);
+            EngageTouchpad();
+        }
+
+        private void EngageTouchpad()
+        {
+            var wasPad = _right.Mode == VmmHandMode.Touchpad;
+            if (Request(_right, VmmHandMode.Touchpad, Time.time) && !wasPad)
+            {
+                ComputePadPose(out _right.PadPos, out _right.PadRot);
+            }
+        }
+
+        private void PollGamepad(float now)
+        {
+            if (!IsGamepadUsable) return;
+            Gamepad.ConsumeActivity(out var l, out var r);
+            if (!l && !r) return;
+            // Holding a controller is a two-handed action: any input brings both hands to the pad.
+            Request(_left, VmmHandMode.Gamepad, now);
+            Request(_right, VmmHandMode.Gamepad, now);
+        }
+
+        // ---- state machine -------------------------------------------------------------------
+
+        private bool IsHandTracked(bool left, float now)
+        {
+            if (!PrioritizeHandTracking) return false;
+            var external = left ? _externalLeftTrackedUntil : _externalRightTrackedUntil;
+            if (external > now) return true;
+            if (Tracker == null || !Tracker.Active) return false;
+            return left ? Tracker.IsLeftHandTracked : Tracker.IsRightHandTracked;
+        }
+
+        private void UpdateTracking(HandState hand, float now)
+        {
+            var tracked = IsHandTracked(hand.IsLeft, now);
+            if (tracked && hand.Mode != VmmHandMode.Tracked) SetMode(hand, VmmHandMode.Tracked, now);
+            else if (!tracked && hand.Mode == VmmHandMode.Tracked) SetMode(hand, VmmHandMode.Rest, now);
+        }
+
+        /// <summary>A device wants this hand. Mirrors VMM CanChangeState/CheckCoolDown.</summary>
+        private bool Request(HandState hand, VmmHandMode mode, float now)
+        {
+            if (hand.Mode == VmmHandMode.Tracked) return false; // tracking has priority
+            if (hand.Mode == mode)
+            {
+                hand.LastInputTime = now;
+                hand.Lowering = false;
+                return true;
+            }
+
+            if (IsDevice(hand.Mode) && hand.RawWeight > 0.01f && now - hand.SwitchTime < SwitchCooldown) return false;
+
+            SetMode(hand, mode, now);
+            hand.LastInputTime = now;
+            return true;
+        }
+
+        private void SetMode(HandState hand, VmmHandMode mode, float now)
+        {
+            hand.BlendFromPrev = IsDevice(hand.Mode) && IsDevice(mode) && hand.RawWeight > 0.01f;
+            hand.PrevPos = hand.OutPos;
+            hand.PrevRot = hand.OutRot;
+            hand.Mode = mode;
+            hand.SwitchTime = now;
+            hand.Lowering = false;
+            if (mode != VmmHandMode.Keyboard) hand.CurrentKey = null;
+        }
+
+        private void UpdateHand(HandState hand, float now, float dt)
+        {
+            if (IsDevice(hand.Mode) && !hand.Lowering && IdleTimeout > 0f && now - hand.LastInputTime > IdleTimeout)
+            {
+                hand.Lowering = true;
+            }
+
+            var pos = hand.OutPos;
+            var rot = hand.OutRot;
+            switch (hand.Mode)
+            {
+                case VmmHandMode.Keyboard:
+                    if (IsKeyboardUsable)
+                    {
+                        EvaluateTyping(hand, now);
+                        pos = hand.TypePos;
+                        rot = hand.TypeRot;
+                    }
+                    else hand.Lowering = true;
+
+                    break;
+                case VmmHandMode.Touchpad:
+                    if (IsTouchpadUsable)
+                    {
+                        ComputePadPose(out var padTarget, out var padRot);
+                        var k = VmmMath.Damp(TouchpadFollowSpeed, dt);
+                        hand.PadPos = Vector3.Lerp(hand.PadPos, padTarget, k);
+                        hand.PadRot = Quaternion.Slerp(hand.PadRot, padRot, k);
+                        pos = hand.PadPos;
+                        rot = hand.PadRot;
+                    }
+                    else hand.Lowering = true;
+
+                    break;
+                case VmmHandMode.Gamepad:
+                    if (IsGamepadUsable)
+                    {
+                        Gamepad.GetGripPose(hand.IsLeft, out pos, out rot);
+                        var held = Gamepad.IsThumbButtonHeld(hand.IsLeft) ? 1f : 0f;
+                        hand.ThumbDip = Mathf.Lerp(hand.ThumbDip, held, VmmMath.Damp(8f, dt));
+                        pos -= Gamepad.Up * (GamepadButtonDip * hand.ThumbDip);
+                    }
+                    else hand.Lowering = true;
+
+                    break;
+            }
+
+            if (hand.BlendFromPrev && now - hand.SwitchTime < SwitchBlendDuration)
+            {
+                var t = VmmMath.CubicEase((now - hand.SwitchTime) / Mathf.Max(0.01f, SwitchBlendDuration));
+                pos = Vector3.Lerp(hand.PrevPos, pos, t);
+                rot = Quaternion.Slerp(hand.PrevRot, rot, t);
+            }
+
+            hand.OutPos = pos;
+            hand.OutRot = rot;
+
+            var target = IsDevice(hand.Mode) && !hand.Lowering ? 1f : 0f;
+            var duration = target > hand.RawWeight
+                ? HandUpDuration
+                : hand.Lowering ? HandDownDuration : SwitchBlendDuration;
+            hand.RawWeight = Mathf.MoveTowards(hand.RawWeight, target, dt / Mathf.Max(0.01f, duration));
+
+            if (hand.Lowering && hand.RawWeight <= 0f) SetMode(hand, VmmHandMode.Rest, now);
+        }
+
+        // ---- keyboard motion -----------------------------------------------------------------
+
+        private void ComputeKeyPose(HandState hand, VmmKeyboardAsset.KeyInfo key, out Vector3 pos, out Quaternion rot)
+        {
+            var keyRot = key.Transform.rotation;
+            var fwd = keyRot * Vector3.forward;
+            var up = keyRot * Vector3.up;
+            pos = Keyboard.GetFingerTarget(key) + up * KeyboardHandHeight - fwd * HandToTipLength;
+            var offset = hand.IsLeft ? KeyboardLeftRotationOffset : KeyboardRightRotationOffset;
+            // VMM: keyboardRot * AngleAxis(left ? 90 : -90, up)  (VRM-normalised hand, fingers forward, palm down)
+            rot = keyRot * Quaternion.Euler(offset) * Quaternion.AngleAxis(hand.IsLeft ? 90f : -90f, Vector3.up);
+        }
+
+        private void StartKeyMotion(HandState hand, VmmKeyboardAsset.KeyInfo key, bool down, bool snap)
+        {
+            ComputeKeyPose(hand, key, out var pressPos, out var rot);
+            var to = down ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyUpLift;
+            hand.CurrentKey = down ? key.Name : null;
+
+            if (snap)
+            {
+                hand.TypeFrom = hand.TypeTo = hand.TypePos = to;
+                hand.TypeFromRot = hand.TypeToRot = hand.TypeRot = rot;
+                hand.TypeStart = -100f;
+                return;
+            }
+
+            hand.TypeFrom = hand.TypePos;
+            hand.TypeFromRot = hand.TypeRot;
+            hand.TypeTo = to;
+            hand.TypeToRot = rot;
+            hand.TypeStart = Time.time;
+            hand.TypeIsDown = down;
+            hand.TypeHop = down && Vector3.Distance(hand.TypeFrom, to) > 0.015f;
+        }
+
+        private void EvaluateTyping(HandState hand, float now)
+        {
+            var t = Mathf.Clamp01((now - hand.TypeStart) / Mathf.Max(0.01f, KeyMotionDuration));
+            if (t >= 1f)
+            {
+                hand.TypePos = hand.TypeTo;
+                hand.TypeRot = hand.TypeToRot;
+                return;
+            }
+
+            var e = hand.TypeIsDown ? Mathf.SmoothStep(0f, 1f, t) : 1f - (1f - t) * (1f - t);
+            var pos = Vector3.LerpUnclamped(hand.TypeFrom, hand.TypeTo, e);
+            if (hand.TypeHop) pos += Keyboard.Up * (Mathf.Sin(Mathf.PI * t) * KeyUpLift);
+            hand.TypePos = pos;
+            hand.TypeRot = Quaternion.Slerp(hand.TypeFromRot, hand.TypeToRot, e);
+        }
+
+        // ---- touchpad pose -------------------------------------------------------------------
+
+        private void ComputePadPose(out Vector3 pos, out Quaternion rot)
+        {
+            var tip = Touchpad.FingerWorldPosition;
+            var r = Touchpad.WorldRotation;
+            var up = r * Vector3.up;
+            var fwd = r * Vector3.forward;
+            var height = TouchpadHandHeight - (Touchpad.IsPressed ? ClickDip : 0f);
+            pos = tip + up * height - fwd * HandToTipLength;
+            rot = r * Quaternion.Euler(TouchpadRotationOffset) * Quaternion.AngleAxis(-90f, Vector3.up);
+        }
+
+        // ---- character binding ---------------------------------------------------------------
+
+        private T FindOrCreateDevice<T>(string name) where T : VmmDeviceAssetBase
+        {
+            var existing = Scene.GetAssets<T>().FirstOrDefault();
+            if (existing != null) return existing;
+            var asset = Scene.AddAsset<T>();
+            asset.Name = name;
+            Scene.UpdateNewAssetName(asset);
+            asset.PlaceInFrontOfCharacter();
+            asset.Broadcast();
+            return asset;
+        }
+
+        private VmmHandTargetAsset CreateHandTarget(string name)
+        {
+            var asset = Scene.AddAsset<VmmHandTargetAsset>();
+            asset.Name = name;
+            Scene.UpdateNewAssetName(asset);
+            asset.Broadcast();
+            return asset;
+        }
+
+        private void SetRef(string key, object value)
+        {
+            if (value == null) return;
+            SetDataInput(key, value, true);
+        }
+
+        /// <summary>
+        /// Fill missing references from the scene, create missing hand targets (optional), and claim the
+        /// character's hand IK when its target is empty / deleted / already ours. Never steals an active foreign target.
+        /// </summary>
+        private void AutoBindReferences(bool createMissingTargets, bool immediate)
+        {
+            if (Scene == null) return;
+            // One target cannot serve both hands.
+            if (LeftHandTarget != null && LeftHandTarget == RightHandTarget) SetDataInput(nameof(RightHandTarget), null, true);
+
+            if (Character == null) SetRef(nameof(Character), Scene.GetAssets<CharacterAsset>().FirstOrDefault(c => c.Active));
+            if (Tracker == null) SetRef(nameof(Tracker), Scene.GetAssets<MediaPipeTrackerAsset>().FirstOrDefault());
+            if (Keyboard == null) SetRef(nameof(Keyboard), Scene.GetAssets<VmmKeyboardAsset>().FirstOrDefault());
+            if (Touchpad == null) SetRef(nameof(Touchpad), Scene.GetAssets<VmmTouchpadAsset>().FirstOrDefault());
+            if (Gamepad == null) SetRef(nameof(Gamepad), Scene.GetAssets<VmmGamepadAsset>().FirstOrDefault());
+
+            if (LeftHandTarget == null || RightHandTarget == null)
+            {
+                var free = Scene.GetAssets<VmmHandTargetAsset>()
+                    .Where(t => t != LeftHandTarget && t != RightHandTarget)
+                    .ToList();
+                if (LeftHandTarget == null)
+                {
+                    var pick = free.FirstOrDefault(t => t.Name != null && t.Name.Contains("左")) ??
+                               free.FirstOrDefault(t => t.Name == null || !t.Name.Contains("右"));
+                    if (pick != null)
+                    {
+                        free.Remove(pick);
+                        SetRef(nameof(LeftHandTarget), pick);
+                    }
+                }
+
+                if (RightHandTarget == null)
+                {
+                    var pick = free.FirstOrDefault(t => t.Name != null && t.Name.Contains("右")) ?? free.FirstOrDefault();
+                    if (pick != null) SetRef(nameof(RightHandTarget), pick);
+                }
+
+                if (createMissingTargets && (LeftHandTarget == null || RightHandTarget == null))
+                {
+                    if (immediate) CreateMissingTargets();
+                    else CreateMissingTargetsLater();
+                }
+            }
+
+            if (Character != null && Character.Active)
+            {
+                ClaimLimb(Character.LeftHandIK, LeftHandTarget, force: false);
+                ClaimLimb(Character.RightHandIK, RightHandTarget, force: false);
+            }
+        }
+
+        private void CreateMissingTargets()
+        {
+            if (LeftHandTarget == null) SetRef(nameof(LeftHandTarget), CreateHandTarget("VMM 左手IKターゲット"));
+            if (RightHandTarget == null) SetRef(nameof(RightHandTarget), CreateHandTarget("VMM 右手IKターゲット"));
+        }
+
+        private bool _creatingTargets;
+
+        /// <summary>
+        /// Adding assets while Warudo iterates the scene's asset list (OnPreUpdate) would break that loop,
+        /// so wait for the next player-loop step first.
+        /// </summary>
+        private async void CreateMissingTargetsLater()
+        {
+            if (_creatingTargets) return;
+            _creatingTargets = true;
+            try
+            {
+                await UniTask.Yield();
+                if (Scene == null || !Active) return;
+                CreateMissingTargets();
+                if (Character != null && Character.Active)
+                {
+                    ClaimLimb(Character.LeftHandIK, LeftHandTarget, force: false);
+                    ClaimLimb(Character.RightHandIK, RightHandTarget, force: false);
+                }
+
+                Context.Service?.BroadcastOpenedScene();
+            }
+            catch (System.Exception e)
+            {
+                Log.UserError("VMM Devices: could not create hand IK targets", e);
+            }
+            finally
+            {
+                _creatingTargets = false;
+            }
+        }
+
+        private static void ClaimLimb(CharacterAsset.LimbIKData ik, VmmHandTargetAsset target, bool force)
+        {
+            if (ik == null || target == null) return;
+            if (ik.IkTarget == target)
+            {
+                if (force && !ik.Enabled) ik.SetDataInput(nameof(ik.Enabled), true, true);
+                return;
+            }
+
+            // Empty or deleted target (e.g. removed FlameStream anchors) -> safe to take over.
+            if (!force && ik.IkTarget.IsNonNullAndActive()) return;
+
+            ik.SetDataInput(nameof(ik.IkTarget), target, true);
+            ik.SetDataInput(nameof(ik.Enabled), true, true);
+            ik.SetDataInput(nameof(ik.PositionWeight), 0f, true);
+            ik.SetDataInput(nameof(ik.RotationWeight), 0f, true);
+        }
+
+        private CharacterAsset.LimbIKData OwnedLimb(HandState hand)
+        {
+            if (Character == null || !Character.Active) return null;
+            var ik = hand.IsLeft ? Character.LeftHandIK : Character.RightHandIK;
+            var target = hand.IsLeft ? LeftHandTarget : RightHandTarget;
+            if (ik == null || target == null || ik.IkTarget != target) return null;
+            return ik;
+        }
+
+        private void ApplyToCharacter(HandState hand)
+        {
+            var target = hand.IsLeft ? LeftHandTarget : RightHandTarget;
+            if (target == null || !target.Active) return;
+            target.SetPose(hand.OutPos, hand.OutRot);
+
+            var ik = OwnedLimb(hand);
+            if (ik == null) return;
+
+            var w = Mathf.SmoothStep(0f, 1f, hand.RawWeight);
+            // Direct field writes: CharacterAsset.UpdateLimbIK reads these every frame.
+            ik.PositionWeight = w * MaxPositionWeight;
+            ik.RotationWeight = w * MaxRotationWeight;
+
+            ApplyHandPose(hand);
+        }
+
+        private bool IsPoseOwned(HandState hand) => hand.IsLeft ? LeftHandPoseOwned : RightHandPoseOwned;
+
+        private void SetPoseOwned(HandState hand, bool owned)
+        {
+            if (IsPoseOwned(hand) == owned) return;
+            if (hand.IsLeft) LeftHandPoseOwned = owned;
+            else RightHandPoseOwned = owned;
+        }
+
+        private void ApplyHandPose(HandState hand)
+        {
+            if (!hand.PoseStateLoaded)
+            {
+                // After (re)load: if we owned the pose last session, treat it as "enabled by us" so it gets cleaned up.
+                hand.PoseStateLoaded = true;
+                hand.AppliedPoseEnabled = IsPoseOwned(hand);
+                hand.AppliedPose = null;
+            }
+
+            string pose = null;
+            var enabled = false;
+            if (ApplyHandPoses)
+            {
+                switch (hand.Mode)
+                {
+                    case VmmHandMode.Keyboard:
+                        pose = KeyboardHandPose;
+                        break;
+                    case VmmHandMode.Touchpad:
+                        pose = hand.IsLeft ? KeyboardHandPose : TouchpadHandPose;
+                        break;
+                    case VmmHandMode.Gamepad:
+                        pose = GamepadHandPose;
+                        break;
+                }
+
+                enabled = !string.IsNullOrEmpty(pose);
+            }
+
+            if (enabled == hand.AppliedPoseEnabled && (!enabled || pose == hand.AppliedPose)) return;
+            if (!enabled && !IsPoseOwned(hand))
+            {
+                hand.AppliedPose = null;
+                hand.AppliedPoseEnabled = false;
+                return; // never touch a hand pose we did not set
+            }
+
+            SetHandPose(hand, enabled, pose);
+        }
+
+        private void SetHandPose(HandState hand, bool enabled, string pose)
+        {
+            if (Character == null) return;
+            CharacterAsset.OverrideHandPosesData.HandPoseData data = hand.IsLeft
+                ? (CharacterAsset.OverrideHandPosesData.HandPoseData)Character.OverrideHandPoses.LeftHand
+                : Character.OverrideHandPoses.RightHand;
+            if (data == null) return;
+
+            if (enabled)
+            {
+                data.SetDataInput(nameof(data.Pose), pose, true);
+                data.SetDataInput(nameof(data.Weight), 1f, true);
+            }
+
+            data.SetDataInput(nameof(data.Enabled), enabled, true);
+            hand.AppliedPose = pose;
+            hand.AppliedPoseEnabled = enabled;
+            SetPoseOwned(hand, enabled);
+        }
+
+        private void ReleaseCharacter()
+        {
+            foreach (var hand in new[] { _left, _right })
+            {
+                var ik = OwnedLimb(hand);
+                if (ik != null)
+                {
+                    ik.PositionWeight = 0f;
+                    ik.RotationWeight = 0f;
+                }
+
+                // Turn our pose off so a deleted hub doesn't leave the fingers posed.
+                // (On hot reload the scene is serialized before this runs, so the new hub still sees "owned".)
+                if (IsPoseOwned(hand) && hand.AppliedPoseEnabled)
+                {
+                    SetHandPose(hand, false, hand.AppliedPose);
+                }
+            }
+        }
+
+        // ---- status --------------------------------------------------------------------------
+
+        private static string ModeLabel(VmmHandMode m)
+        {
+            switch (m)
+            {
+                case VmmHandMode.Keyboard: return "キーボード";
+                case VmmHandMode.Touchpad: return "タッチパッド";
+                case VmmHandMode.Gamepad: return "ゲームパッド";
+                case VmmHandMode.Tracked: return "ハンドトラッキング";
+                default: return "待機 (棒立ち)";
+            }
+        }
+
+        private void UpdateStatus(float dt)
+        {
+            _statusTimer -= dt;
+            if (_statusTimer > 0f) return;
+            _statusTimer = 0.25f;
+
+            var sb = new StringBuilder();
+            if (Character == null) sb.Append("⚠ キャラクターが見つかりません。\n\n");
+            else
+            {
+                if (LeftHandTarget == null || RightHandTarget == null)
+                    sb.Append("⚠ 手のIKターゲットが足りません。「セットアップ (自動設定)」を押してください。\n\n");
+                else if (OwnedLimb(_left) == null || OwnedLimb(_right) == null)
+                    sb.Append("⚠ キャラクターの手IKに別のターゲット (")
+                        .Append(Character.LeftHandIK.IkTarget?.Name ?? "なし").Append(" / ")
+                        .Append(Character.RightHandIK.IkTarget?.Name ?? "なし")
+                        .Append(") が設定されています。「セットアップ (自動設定)」を押すと VMM に切り替えます。\n\n");
+                if (!Character.LeftHandIK.Enabled || !Character.RightHandIK.Enabled)
+                    sb.Append("⚠ キャラクターの手IKが無効です。「セットアップ (自動設定)」を押すと有効にします。\n\n");
+            }
+
+            if (Keyboard == null || Touchpad == null || Gamepad == null)
+                sb.Append("⚠ 未設定のデバイスがあります (キーボード/タッチパッド/ゲームパッド)。\n\n");
+
+            sb.Append("**左手**: ").Append(ModeLabel(_left.Mode)).Append(_left.Lowering ? " (下ろし中)" : "")
+                .Append(" / 重み ").Append(_left.RawWeight.ToString("0.00")).Append("  \n");
+            sb.Append("**右手**: ").Append(ModeLabel(_right.Mode)).Append(_right.Lowering ? " (下ろし中)" : "")
+                .Append(" / 重み ").Append(_right.RawWeight.ToString("0.00")).Append("  \n");
+            sb.Append("トラッカー: ").Append(Tracker == null ? "未設定" : Tracker.Active ? "有効" : "無効")
+                .Append(" / 手の検出 左 ").Append(IsHandTracked(true, Time.time) ? "○" : "×")
+                .Append(" 右 ").Append(IsHandTracked(false, Time.time) ? "○" : "×").Append("  \n");
+            sb.Append("受信イベント: キー ").Append(_keyEvents).Append(" / マウス ").Append(_mouseEvents);
+
+            var s = sb.ToString();
+            if (s == _lastStatus) return;
+            _lastStatus = s;
+            Status = s;
+            BroadcastDataInput(nameof(Status));
+        }
+    }
+}
