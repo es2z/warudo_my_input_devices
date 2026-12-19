@@ -3,6 +3,7 @@
 // Display-only keys (modifiers etc. that Warudo does not report) use names prefixed with "*".
 // Finger assignment follows touch typing / VMagicMirror KeyboardProvider (MIT License).
 using System.Collections.Generic;
+using UnityEngine;
 using Warudo.Core.Attributes;
 using Warudo.Plugins.Core.Events;
 
@@ -13,6 +14,7 @@ namespace VmmDevices
         [Label("コンパクト (テンキー・ナビキーなし / 矢印あり)")] Compact,
         [Label("テンキーレス (ナビキーあり)")] Tenkeyless,
         [Label("フルサイズ (テンキーあり)")] Full,
+        [Label("Glove80 (左右分離・キーウェル・親指クラスター)")] Glove80,
     }
 
     public sealed class KeyDef
@@ -22,6 +24,11 @@ namespace VmmDevices
         public float X;        // key centre, in key units from the left edge of the main block
         public float Width;    // in key units
         public int Finger;     // 0-4 left thumb..little, 5-9 right thumb..little
+
+        // Ergonomic layouts place every key explicitly (keyboard-local metres / degrees).
+        public bool HasPose;
+        public Vector3 Position;
+        public Vector3 Euler;
     }
 
     public static class KeyboardLayout
@@ -139,41 +146,173 @@ namespace VmmDevices
             }
         }
 
+        private static readonly string[] None = new string[0];
+
         /// <summary>
         /// When the pressed key does not exist on the chosen layout, animate a nearby key instead
         /// (so the hand still moves, e.g. numpad digits -> number row on a compact keyboard).
+        /// Returns candidates in priority order; the first one that exists on the layout is used.
         /// </summary>
-        public static string Fallback(string name)
+        public static string[] Alternatives(string name)
         {
             switch (name)
             {
-                case "Insert":
-                case "Home":
-                case "PageUp":
-                    return "Backspace";
-                case "Delete":
-                case "End":
-                case "PageDown":
-                    return "BackSlash";
+                case "Insert": return new[] { "Backspace", "Delete" };
+                case "Home": return new[] { "Backspace" };
+                case "PageUp": return new[] { "Backspace", "PageDown" };
+                case "Delete": return new[] { "BackSlash", "Backspace" };
+                case "End": return new[] { "BackSlash", "Home" };
+                case "PageDown": return new[] { "BackSlash" };
                 case "Printscreen":
                 case "ScrollLock":
-                    return "F12";
-                case "NumPadDivide": return "Slash";
-                case "NumPadMultiply": return "Number8";
-                case "NumPadSubtract": return "Minus";
+                    return new[] { "F12", "F10" };
+                case "F11":
+                case "F12":
+                    return new[] { "F10" };
+                case "CapsLock": return new[] { "Escape" };
+                case "EqualsKey": return new[] { "Minus" };
+                case "NumPadDivide": return new[] { "Slash" };
+                case "NumPadMultiply": return new[] { "Number8" };
+                case "NumPadSubtract": return new[] { "Minus" };
                 case "NumPadAdd":
                 case "NumPadEquals":
-                    return "EqualsKey";
-                case "NumPadEnter": return "Enter";
+                    return new[] { "EqualsKey", "Minus" };
+                case "NumPadEnter": return new[] { "Enter" };
                 case "NumPadDelete":
                 case "NumPadSeparator":
-                    return "Period";
-                case "NumPadClear": return "Number5";
+                    return new[] { "Period" };
+                case "NumPadClear": return new[] { "Number5" };
                 default:
-                    if (name.StartsWith("NumPad") && name.Length == 7 && char.IsDigit(name[6])) return "Number" + name[6];
-                    if (name.Length >= 3 && name[0] == 'F' && char.IsDigit(name[1])) return "F12"; // F13-F24
-                    return null;
+                    if (name.StartsWith("NumPad") && name.Length == 7 && char.IsDigit(name[6])) return new[] { "Number" + name[6] };
+                    if (name.Length >= 3 && name[0] == 'F' && char.IsDigit(name[1])) return new[] { "F12", "F10" }; // F13-F24
+                    return None;
             }
+        }
+
+        // ---- Glove80 (MoErgo) ----------------------------------------------------------------
+        // Factory QWERTY layer. Rows far (0 = function row) -> near (5 = bottom row);
+        // columns outer (0, little finger) -> inner (5, index finger). null = no key.
+
+        private static readonly string[][] Glove80Left =
+        {
+            new[] { "F1", "F2", "F3", "F4", "F5", null },
+            new[] { "EqualsKey", "Number1", "Number2", "Number3", "Number4", "Number5" },
+            new[] { "Tab", "Q", "W", "E", "R", "T" },
+            new[] { "Escape", "A", "S", "D", "F", "G" },
+            new[] { "*LShift", "Z", "X", "C", "V", "B" },
+            new[] { "*LMagic", "Backquote", "Home", "Left", "Right", null },
+        };
+
+        private static readonly string[][] Glove80Right =
+        {
+            new[] { "F10", "F9", "F8", "F7", "F6", null },
+            new[] { "Minus", "Number0", "Number9", "Number8", "Number7", "Number6" },
+            new[] { "BackSlash", "P", "O", "I", "U", "Y" },
+            new[] { "Quote", "Semicolon", "L", "K", "J", "H" },
+            new[] { "*RShift", "Slash", "Period", "Comma", "M", "N" },
+            new[] { "PageDown", "CloseBracket", "OpenBracket", "Down", "Up", null },
+        };
+
+        // Thumb clusters, inner -> outer.
+        private static readonly string[] Glove80LeftThumbUpper = { "*LLower", "*LCtrl", "*LShiftT" };
+        private static readonly string[] Glove80LeftThumbLower = { "Backspace", "Delete", "*LAlt" };
+        private static readonly string[] Glove80RightThumbUpper = { "*RUpper", "*RCtrl", "*RShiftT" };
+        private static readonly string[] Glove80RightThumbLower = { "Space", "Enter", "*RAlt" };
+
+        // Column stagger in key units (outer -> inner): middle finger column sits furthest forward.
+        private static readonly float[] Glove80Stagger = { -0.25f, -0.2f, 0.1f, 0.3f, 0.1f, 0.05f };
+
+        /// <param name="pitch">key pitch (m)</param>
+        /// <param name="gap">distance between the halves' inner edges (m)</param>
+        /// <param name="splay">yaw of each half (deg, + = far ends toward the centre)</param>
+        /// <param name="tent">tenting (deg, + = inner edges raised)</param>
+        /// <param name="wellDepth">key-well depth (m): how much the outer keys rise around the home position</param>
+        public static List<KeyDef> BuildGlove80(float pitch, float gap, float splay, float tent, float wellDepth)
+        {
+            var keys = new List<KeyDef>();
+            BuildGlove80Half(keys, true, pitch, gap, splay, tent, wellDepth);
+            BuildGlove80Half(keys, false, pitch, gap, splay, tent, wellDepth);
+            return keys;
+        }
+
+        private static void BuildGlove80Half(List<KeyDef> keys, bool left, float p, float gap, float splay, float tent, float well)
+        {
+            var rows = left ? Glove80Left : Glove80Right;
+            var pivot = new Vector3((left ? -1f : 1f) * gap * 0.5f, 0f, 2f * p); // inner edge, home row
+            var tentRot = Quaternion.AngleAxis(left ? tent : -tent, Vector3.forward);
+            var yawRot = Quaternion.Euler(0f, left ? splay : -splay, 0f);
+
+            for (var r = 0; r < rows.Length; r++)
+            {
+                for (var c = 0; c < rows[r].Length; c++)
+                {
+                    var name = rows[r][c];
+                    if (name == null) continue;
+                    var z = (5 - r) + (r == 0 ? 0.25f : 0f) + Glove80Stagger[c];
+                    AddGlove80Key(keys, name, left, c, z, Glove80ColumnFinger(left, c), true, Vector3.zero, p, gap, well, pivot, tentRot, yawRot);
+                }
+            }
+
+            // Thumb cluster: an arc below and inside the index-finger columns, sloping down toward the outside.
+            var thumbFinger = left ? LeftThumb : RightThumb;
+            var thumbYaw = left ? -16f : 16f;
+            var thumbRoll = left ? 12f : -12f;
+            var upper = left ? Glove80LeftThumbUpper : Glove80RightThumbUpper;
+            var lower = left ? Glove80LeftThumbLower : Glove80RightThumbLower;
+            for (var i = 0; i < 3; i++)
+            {
+                var euler = new Vector3(0f, thumbYaw, thumbRoll);
+                AddGlove80Key(keys, upper[i], left, 6.3f - i * 1.05f, -1.1f - i * 0.3f, thumbFinger, false, euler, p, gap, well, pivot, tentRot, yawRot);
+                AddGlove80Key(keys, lower[i], left, 6.1f - i * 1.05f, -2.15f - i * 0.3f, thumbFinger, false, euler, p, gap, well, pivot, tentRot, yawRot);
+            }
+        }
+
+        private static int Glove80ColumnFinger(bool left, int column)
+        {
+            int finger;
+            switch (column)
+            {
+                case 0:
+                case 1: finger = LeftLittle; break;
+                case 2: finger = LeftRing; break;
+                case 3: finger = LeftMiddle; break;
+                default: finger = LeftIndex; break;
+            }
+
+            return left ? finger : finger + 5;
+        }
+
+        /// <param name="u">column coordinate in key units, outer (0) -> inner (5)</param>
+        /// <param name="zUnits">row coordinate in key units, near (bottom row = 0) -> far</param>
+        private static void AddGlove80Key(List<KeyDef> keys, string name, bool left, float u, float zUnits, int finger, bool inWell,
+            Vector3 extraEuler, float p, float gap, float well, Vector3 pivot, Quaternion tentRot, Quaternion yawRot)
+        {
+            var side = left ? -1f : 1f;
+            var x = side * ((5.5f - u) * p + gap * 0.5f);
+            var z = zUnits * p;
+            var y = 0f;
+            var rot = Quaternion.Euler(extraEuler);
+            if (inWell)
+            {
+                // Concave bowl centred on the middle-finger column / home row.
+                var du = (u - 3f) / 2.5f;
+                var dz = (zUnits - 2f) / 2.5f;
+                y = well * (du * du + 0.8f * dz * dz);
+                var dydx = well * 2f * du / 2.5f / p * (left ? 1f : -1f); // u grows toward the centre on both halves
+                var dydz = well * 0.8f * 2f * dz / 2.5f / p;
+                rot = Quaternion.FromToRotation(Vector3.up, new Vector3(-dydx, 1f, -dydz).normalized) * rot;
+            }
+            else
+            {
+                y = well * 0.4f;
+            }
+
+            var pos = new Vector3(x, y, z);
+            pos = pivot + tentRot * (pos - pivot);
+            rot = tentRot * rot;
+            pos = pivot + yawRot * (pos - pivot);
+            rot = yawRot * rot;
+            keys.Add(new KeyDef { Name = name, Finger = finger, Width = 1f, HasPose = true, Position = pos, Euler = rot.eulerAngles });
         }
 
         /// <summary>Horizontal offset (in key-row direction, metres at 19 mm pitch) from the key centre to the wrist line, per finger.</summary>

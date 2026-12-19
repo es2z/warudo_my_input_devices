@@ -35,7 +35,7 @@ if ($hits) {
 
 if (-not $SkipBuild) {
     Write-Host "Type-checking against Warudo assemblies..."
-    dotnet build (Join-Path $src "VmmDevices.csproj") -nologo -v q
+    dotnet build (Join-Path $src "VmmDevices.csproj") -nologo -v q "-p:WarudoManaged=$(Join-Path $WarudoDir 'Warudo_Data\Managed')"
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed; not deploying." }
 }
 

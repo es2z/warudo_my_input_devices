@@ -22,27 +22,47 @@ namespace VmmDevices
 
         [DataInput(202)]
         [Label("左右分離")]
+        [HiddenIf(nameof(IsGlove80))]
         public bool Split = false;
 
         [DataInput(203)]
         [Label("左右の間隔 (m)")]
-        [HiddenIf(nameof(Split), Is.False)]
+        [HiddenIf(nameof(HideSplitOptions))]
         [FloatSlider(0f, 0.5f, 0.005f)]
         public float SplitGap = 0.12f;
 
         [DataInput(204)]
         [Label("左右の角度 (度)")]
         [Description("正の値で「ハの字」(左右それぞれの奥側が内向き、前腕の向きに揃う形)になります。")]
-        [HiddenIf(nameof(Split), Is.False)]
+        [HiddenIf(nameof(HideSplitOptions))]
         [FloatSlider(-30f, 30f, 0.5f)]
         public float SplitAngle = 10f;
 
+        [DataInput(209)]
+        [Label("テント角 (度)")]
+        [Description("Glove80 のみ。左右それぞれの内側を持ち上げます。")]
+        [HiddenIf(nameof(HideGlove80Options))]
+        [FloatSlider(0f, 45f, 0.5f)]
+        public float TentAngle = 0f;
+
+        [DataInput(210)]
+        [Label("キーウェルの深さ (m)")]
+        [Description("Glove80 のみ。ホームポジションの周りのキーがどれだけ持ち上がるか (お椀の深さ)。")]
+        [HiddenIf(nameof(HideGlove80Options))]
+        [FloatSlider(0f, 0.04f, 0.001f)]
+        public float KeyWellDepth = 0.012f;
+
         [DataInput(205)]
         [Label("弧の半径 (m, 0 = まっすぐ)")]
-        [Description("VMagicMirror のように手前側を中心に弧を描く配置にします。左右分離のときは使いません。")]
-        [HiddenIf(nameof(Split), Is.True)]
+        [Description("VMagicMirror のように手前側を中心に弧を描く配置にします。左右分離・Glove80 では使いません。")]
+        [HiddenIf(nameof(HideArc))]
         [FloatSlider(0f, 2f, 0.01f)]
         public float ArcRadius = 0.45f;
+
+        protected bool IsGlove80() => Layout == VmmKeyboardLayout.Glove80;
+        protected bool HideSplitOptions() => !Split && !IsGlove80();
+        protected bool HideGlove80Options() => !IsGlove80();
+        protected bool HideArc() => Split || IsGlove80();
 
         [DataInput(206)]
         [Label("キーの間隔 (m)")]
@@ -98,6 +118,8 @@ namespace VmmDevices
                 h = h * 31 + KeyPitch.GetHashCode();
                 h = h * 31 + KeySize.GetHashCode();
                 h = h * 31 + KeyThickness.GetHashCode();
+                h = h * 31 + TentAngle.GetHashCode();
+                h = h * 31 + KeyWellDepth.GetHashCode();
                 return h;
             }
         }
@@ -107,6 +129,20 @@ namespace VmmDevices
             _keys.Clear();
             var p = KeyPitch;
             var homeZ = 2f * p;
+
+            if (IsGlove80())
+            {
+                foreach (var def in KeyboardLayout.BuildGlove80(p, SplitGap, SplitAngle, TentAngle, KeyWellDepth))
+                {
+                    var mr = AddPart("Key " + def.Name, root, PrimitiveType.Cube, def.Position, def.Euler,
+                        new Vector3(KeySize, KeyThickness, KeySize), 0, out var part);
+                    if (def.Name.StartsWith("*")) continue; // display-only key
+                    _keys[def.Name] = new KeyInfo { Name = def.Name, Finger = def.Finger, Transform = mr.transform, Part = part };
+                }
+
+                return;
+            }
+
             var defs = KeyboardLayout.Build(Layout);
 
             if (Split)
@@ -161,8 +197,16 @@ namespace VmmDevices
             var name = KeyboardLayout.FromKeystroke(keystroke);
             if (!_keys.ContainsKey(name))
             {
-                name = KeyboardLayout.Fallback(name);
-                if (name == null || !_keys.ContainsKey(name)) return null;
+                string found = null;
+                foreach (var alt in KeyboardLayout.Alternatives(name))
+                {
+                    if (!_keys.ContainsKey(alt)) continue;
+                    found = alt;
+                    break;
+                }
+
+                if (found == null) return null;
+                name = found;
             }
 
             if (RandomizeKeys)
