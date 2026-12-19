@@ -177,7 +177,7 @@ namespace VmmDevices
         [DataInput(62)]
         [Label("タッチパッド")]
         [AutoCompleteResource("CharacterHandPose")]
-        public string TouchpadHandPose = HandPoseRoot + "Point 1";
+        public string TouchpadHandPose = HandPoseRoot + "Idle";
 
         [DataInput(63)]
         [Label("ゲームパッド")]
@@ -241,14 +241,54 @@ namespace VmmDevices
 
         [DataInput(81)]
         [Label("タッチパッド: 手首を腕の向きに合わせる (0=パッドの向き / 1=腕の向き)")]
-        [Description("1 にすると、パッドをどの向きに回しても手首は肩から指先への方向を向くので、腕がねじれません。")]
+        [Description("0 は VMagicMirror と同じで、手のひら全体がパッドの面に沿います。パッドを大きく回して腕がねじれるときは値を上げてください。")]
         [FloatSlider(0f, 1f, 0.05f)]
-        public float TouchpadWristFollowArm = 1f;
+        public float TouchpadWristFollowArm = 0f;
 
         [DataInput(82)]
         [Label("キーボード: 手首を腕の向きに合わせる (0=キーの向き / 1=腕の向き)")]
+        [Description("0 は VMagicMirror と同じ (キーの向きに指を揃える)。")]
         [FloatSlider(0f, 1f, 0.05f)]
-        public float KeyboardWristFollowArm = 0.5f;
+        public float KeyboardWristFollowArm = 0f;
+
+        // ---- elbows (VMagicMirror ElbowMotionModifier) ---------------------------------------
+
+        [DataInput(84)]
+        [Section("肘 (VMagicMirror の肘の寄せ)")]
+        [Label("肘を寄せる強さ")]
+        [Description("腰の横に置いた目標へ肘を引き寄せます。肩や肘が上がりすぎるときは強くしてください (VMM の既定は 0.3)。")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float ElbowHintWeight = 0.3f;
+
+        [DataInput(85)]
+        [Label("腰の幅 (m)")]
+        [FloatSlider(0.05f, 0.6f, 0.01f)]
+        public float WaistWidth = 0.3f;
+
+        [DataInput(86)]
+        [Label("肘の目標の前後位置 (m, マイナスで後ろ)")]
+        [FloatSlider(-0.3f, 0.3f, 0.005f)]
+        public float ElbowHintForward = -0.02f;
+
+        [DataInput(87)]
+        [Label("ゲームパッドを持つときの肘の開き (倍)")]
+        [FloatSlider(1f, 3f, 0.05f)]
+        public float GamepadElbowWidthFactor = 2f;
+
+        [Trigger(88)]
+        [Label("デバイスを VMagicMirror の基準位置に並べ直す")]
+        [Description("キーボード・タッチパッド・ゲームパッドを、キャラクターの体格に合わせた VMM と同じ位置・角度に置き直します。")]
+        public void ArrangeDevices()
+        {
+            Keyboard?.PlaceInFrontOfCharacter();
+            Touchpad?.PlaceInFrontOfCharacter();
+            Gamepad?.PlaceInFrontOfCharacter();
+        }
+
+        // Bumped when defaults change, so values saved with old defaults can be upgraded.
+        [DataInput(998)]
+        [Hidden]
+        public int DataVersion;
 
         // Persisted so a hand pose we enabled is turned off again after a scene reload / hot reload.
         [DataInput(90)]
@@ -330,6 +370,7 @@ namespace VmmDevices
         protected override void OnDestroy()
         {
             ReleaseCharacter();
+            DestroyBendGoals();
             base.OnDestroy();
         }
 
@@ -340,6 +381,8 @@ namespace VmmDevices
 
             var now = Time.time;
             var dt = Time.deltaTime;
+
+            if (DataVersion < 2) MigrateFrom(DataVersion);
 
             _autoBindTimer -= dt;
             if (_autoBindTimer <= 0f)
@@ -376,6 +419,93 @@ namespace VmmDevices
             }
 
             UpdateStatus(dt);
+        }
+
+        /// <summary>Upgrade values that were saved with older defaults (only if the user never changed them).</summary>
+        private void MigrateFrom(int version)
+        {
+            if (version < 2)
+            {
+                // v1 -> v2: VMagicMirror-like touchpad/keyboard hands (open hand, wrist along the device).
+                if (TouchpadHandPose == HandPoseRoot + "Point 1") SetDataInput(nameof(TouchpadHandPose), HandPoseRoot + "Idle", true);
+                if (Mathf.Approximately(TouchpadWristFollowArm, 1f)) SetDataInput(nameof(TouchpadWristFollowArm), 0f, true);
+                if (Mathf.Approximately(KeyboardWristFollowArm, 0.5f)) SetDataInput(nameof(KeyboardWristFollowArm), 0f, true);
+            }
+
+            SetDataInput(nameof(DataVersion), 2, true);
+        }
+
+        public override void OnUserAddToScene()
+        {
+            base.OnUserAddToScene();
+            DataVersion = 2;
+        }
+
+        public override void OnPostUpdate()
+        {
+            base.OnPostUpdate();
+            if (!Active) return;
+            // After every Update (incl. CharacterAsset.UpdateLimbIK and the tracking blueprints), before the IK solve.
+            ApplyElbowHints(Time.deltaTime);
+        }
+
+        // ---- elbows: port of VMagicMirror ElbowMotionModifier ---------------------------------
+
+        private Transform _leftBendGoal;
+        private Transform _rightBendGoal;
+        private float _leftElbowWidthFactor = 1f;
+        private float _rightElbowWidthFactor = 1f;
+
+        private void ApplyElbowHints(float dt)
+        {
+            if (Character == null || !Character.Active) return;
+            var ik = Character.FullBodyBipedIK;
+            var animator = Character.Animator;
+            if (ik == null || animator == null) return;
+            var spine = animator.GetBoneTransform(HumanBodyBones.Spine);
+            if (spine == null) return;
+
+            _leftBendGoal = EnsureBendGoal(_leftBendGoal, spine, "VMM Left Elbow Goal");
+            _rightBendGoal = EnsureBendGoal(_rightBendGoal, spine, "VMM Right Elbow Goal");
+            ApplyElbowHint(_left, Character.LeftHandIK, ik.solver.leftArmChain, _leftBendGoal, ref _leftElbowWidthFactor, dt);
+            ApplyElbowHint(_right, Character.RightHandIK, ik.solver.rightArmChain, _rightBendGoal, ref _rightElbowWidthFactor, dt);
+        }
+
+        private static Transform EnsureBendGoal(Transform goal, Transform spine, string name)
+        {
+            if (goal == null) goal = new GameObject(name).transform;
+            if (goal.parent != spine)
+            {
+                goal.SetParent(spine, false);
+                goal.localRotation = Quaternion.identity;
+            }
+
+            return goal;
+        }
+
+        private void ApplyElbowHint(HandState hand, CharacterAsset.LimbIKData limb, RootMotion.FinalIK.FBIKChain chain,
+            Transform goal, ref float widthFactor, float dt)
+        {
+            if (limb == null || chain == null || OwnedLimb(hand) == null) return;
+            if (limb.BendGoalTarget.IsNonNullAndActive()) return; // an elbow target set on the character wins
+
+            // VMM: elbows open wider while holding the gamepad.
+            var targetFactor = hand.Mode == VmmHandMode.Gamepad ? GamepadElbowWidthFactor : 1f;
+            widthFactor = Mathf.Lerp(widthFactor, targetFactor, VmmMath.Damp(6f, dt));
+
+            // Spine-local, i.e. beside the waist and slightly behind it (VMM bendGoalZOffset).
+            var side = hand.IsLeft ? -1f : 1f;
+            goal.localPosition = new Vector3(side * WaistWidth * 0.5f * widthFactor, 0f, ElbowHintForward);
+            chain.bendConstraint.bendGoal = goal;
+            chain.bendConstraint.weight = ElbowHintWeight * Mathf.SmoothStep(0f, 1f, hand.RawWeight);
+        }
+
+        private void DestroyBendGoals()
+        {
+            if (_leftBendGoal != null) Object.Destroy(_leftBendGoal.gameObject);
+            if (_rightBendGoal != null) Object.Destroy(_rightBendGoal.gameObject);
+            _leftBendGoal = null;
+            _rightBendGoal = null;
         }
 
         // ---- public API (nodes) --------------------------------------------------------------
@@ -420,7 +550,7 @@ namespace VmmDevices
         {
             _mouseEvents++;
             if (!IsTouchpadUsable) return;
-            if (!Touchpad.OnMouseMoved(e.X, e.Y)) return;
+            if (!Touchpad.OnMouseMoved(e.X, e.Y, e.RelativePosition)) return;
             EngageTouchpad();
         }
 

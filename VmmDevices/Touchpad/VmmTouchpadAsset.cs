@@ -1,54 +1,73 @@
-// VMM-style translucent touchpad, driven by RELATIVE mouse movement
-// (VMM maps the absolute cursor position; here the finger starts where it last touched and moves by deltas).
+// VMM-style translucent touchpad.
+// Default placement/size follows VMagicMirror (HidTransformController: pos (0.25, 0.98, 0.25), tilted toward the
+// avatar and turned outward 30°, 15 cm square), so the whole hand rests on a slanted pad.
+// Movement: "relative" (finger starts where it last touched, moves by mouse deltas) or "absolute"
+// (VMM: the cursor position on the whole screen maps onto the pad).
 using UnityEngine;
 using Warudo.Core.Attributes;
 
 namespace VmmDevices
 {
+    public enum VmmTouchpadMode
+    {
+        [Label("相対 (触れた位置からマウスの移動量で動く)")] Relative,
+        [Label("絶対 (VMagicMirror と同じ: 画面上のカーソル位置)")] Absolute,
+    }
+
     [AssetType(Id = "d64b7976-6f6e-4efa-b179-7013e5e9d068", Title = "VMM タッチパッド", Category = VmmConst.Category)]
     public class VmmTouchpadAsset : VmmDeviceAssetBase
     {
         [DataInput(200)]
         [Section("タッチパッド")]
-        [Label("幅 (m)")]
-        [FloatSlider(0.04f, 0.3f, 0.005f)]
-        public float PadWidth = 0.13f;
+        [Label("指の動かし方")]
+        public VmmTouchpadMode Mode = VmmTouchpadMode.Relative;
 
         [DataInput(201)]
-        [Label("奥行き (m)")]
-        [FloatSlider(0.03f, 0.25f, 0.005f)]
-        public float PadDepth = 0.09f;
+        [Label("幅 (m)")]
+        [FloatSlider(0.04f, 0.3f, 0.005f)]
+        public float PadWidth = 0.15f;
 
         [DataInput(202)]
-        [Label("感度 (パッドの幅を横切るマウス移動量 px)")]
-        [Description("小さいほど指がよく動きます。")]
-        [FloatSlider(100f, 4000f, 10f)]
-        public float PixelsPerPadWidth = 900f;
+        [Label("奥行き (m)")]
+        [FloatSlider(0.03f, 0.3f, 0.005f)]
+        public float PadDepth = 0.15f;
 
         [DataInput(203)]
+        [Label("感度 (パッドの幅を横切るマウス移動量 px)")]
+        [Description("相対モードのみ。小さいほど手がよく動きます。")]
+        [HiddenIf(nameof(HideRelativeOptions))]
+        [FloatSlider(100f, 4000f, 10f)]
+        public float PixelsPerPadWidth = 1600f;
+
+        [DataInput(204)]
+        [HiddenIf(nameof(HideRelativeOptions))]
         [Label("指を離したとみなす秒数")]
-        [Description("この時間マウスが止まると指が浮いた扱いになり、次の動きは新しいタッチとして始まります。")]
+        [Description("相対モードのみ。この時間マウスが止まると指が浮いた扱いになり、次の動きは新しいタッチとして始まります。")]
         [FloatSlider(0.1f, 3f, 0.05f)]
         public float LiftDelay = 0.6f;
 
-        [DataInput(204)]
+        [DataInput(205)]
+        [HiddenIf(nameof(HideRelativeOptions))]
         [Label("端で止まったら中央寄りに置き直す")]
-        [Description("新しいタッチの開始時に指がパッドの端付近にあれば、実際のタッチパッドのように中央寄りに置き直します。")]
+        [Description("相対モードのみ。新しいタッチの開始時に指がパッドの端付近にあれば、中央寄りに置き直します。")]
         public bool RecenterFromEdge = true;
 
-        [DataInput(205)]
+        [DataInput(206)]
         [Label("接地点の色")]
         public Color ContactColor = new Color(1f, 1f, 1f, 1f);
 
-        [DataInput(206)]
+        [DataInput(207)]
         [Label("接地点の不透明度")]
         [FloatSlider(0f, 1f, 0.01f)]
         public float ContactOpacity = 0.8f;
 
+        protected bool HideRelativeOptions() => Mode == VmmTouchpadMode.Absolute;
+
         private const float PadThickness = 0.003f;
         private const float EdgeRatio = 0.7f;        // |pos| > 70% of half extent counts as "near the edge"
-        private const float RecenterFactor = 0.35f;  // where the finger re-lands (fraction of current offset)
+        private const float RecenterFactor = 0.5f;   // where the finger re-lands (fraction of current offset)
         private const float MaxPixelJump = 600f;     // ignore cursor warps
+        private const float UsableArea = 0.95f;      // VMM: keep away from the very edge
 
         private Transform _contact;
         private VmmGlowPart _contactPart;
@@ -64,10 +83,22 @@ namespace VmmDevices
 
         public bool IsPressed { get; private set; }
 
-        /// <summary>Set by the hub: the character's rotation (mouse movement is interpreted in this frame).</summary>
+        /// <summary>Set by the hub: the character's rotation (relative mouse movement is interpreted in this frame).</summary>
         public Quaternion? ReferenceRotation { get; set; }
 
-        protected override Vector3 DefaultLocalPosition => new Vector3(0.28f, 0.95f, 0.34f);
+        // VMM refTouchpadPosition / refTouchpadRotation (60,30,0) converted to this pad's axes (surface = XZ, finger = +Z).
+        protected override Vector3 DefaultLocalPosition => new Vector3(0.25f, 0.98f, 0.25f);
+        protected override Vector3 DefaultLocalEuler => new Vector3(-30f, 30f, 0f);
+
+        protected override int CurrentDataVersion => 2;
+
+        protected override void MigrateFrom(int version)
+        {
+            if (version >= 2) return;
+            if (Mathf.Approximately(PadWidth, 0.13f)) SetDataInput(nameof(PadWidth), 0.15f, true);
+            if (Mathf.Approximately(PadDepth, 0.09f)) SetDataInput(nameof(PadDepth), 0.15f, true);
+            if (Mathf.Approximately(PixelsPerPadWidth, 900f)) SetDataInput(nameof(PixelsPerPadWidth), 1600f, true);
+        }
 
         protected override int LayoutHash()
         {
@@ -108,22 +139,31 @@ namespace VmmDevices
 
         // ---- API for the hub ----------------------------------------------------------------
 
-        /// <summary>Feed an absolute cursor position (pixels). Returns true if the finger moved.</summary>
-        public bool OnMouseMoved(int x, int y)
+        /// <summary>
+        /// Feed a cursor event (absolute pixels + position normalised over all screens, y down).
+        /// Returns true if the finger moved.
+        /// </summary>
+        public bool OnMouseMoved(int x, int y, Vector2 normalizedPosition)
         {
-            if (!_hasLastMouse)
-            {
-                _hasLastMouse = true;
-                _lastX = x;
-                _lastY = y;
-                return false;
-            }
-
+            var moved = _hasLastMouse && (x != _lastX || y != _lastY);
             var dx = x - _lastX;
             var dy = y - _lastY;
+            var first = !_hasLastMouse;
+            _hasLastMouse = true;
             _lastX = x;
             _lastY = y;
-            if (dx == 0 && dy == 0) return false;
+
+            if (Mode == VmmTouchpadMode.Absolute)
+            {
+                // VMM MousePositionProvider/TouchPadProvider: whole virtual screen -> pad, 95% of the area.
+                _finger = new Vector2(
+                    (normalizedPosition.x - 0.5f) * PadWidth * UsableArea,
+                    (0.5f - normalizedPosition.y) * PadDepth * UsableArea);
+                ClampFinger();
+                return first || moved;
+            }
+
+            if (!moved) return false;
             if (Mathf.Abs(dx) + Mathf.Abs(dy) > MaxPixelJump) return false;
 
             var now = Time.time;
@@ -177,8 +217,8 @@ namespace VmmDevices
 
         private void ClampFinger()
         {
-            var hx = PadWidth * 0.5f * 0.95f;
-            var hz = PadDepth * 0.5f * 0.95f;
+            var hx = PadWidth * 0.5f * UsableArea;
+            var hz = PadDepth * 0.5f * UsableArea;
             _finger.x = Mathf.Clamp(_finger.x, -hx, hx);
             _finger.y = Mathf.Clamp(_finger.y, -hz, hz);
         }

@@ -72,7 +72,7 @@ namespace VmmDevices
         private readonly Dictionary<Keystroke, string> _heldKeys = new Dictionary<Keystroke, string>();
 
         // Space row sits at the origin, rows extend forward (+Z); origin is the G|H boundary.
-        protected override Vector3 DefaultLocalPosition => new Vector3(0f, 0.92f, 0.28f);
+        protected override Vector3 DefaultLocalPosition => new Vector3(0f, 0.9f, 0.28f); // VMM refKeyboardPosition
 
         protected override int CurrentDataVersion => 2;
 

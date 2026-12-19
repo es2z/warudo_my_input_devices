@@ -202,23 +202,59 @@ namespace VmmDevices
 
         [Trigger(6)]
         [Label("キャラクターの前の初期位置に戻す")]
+        [Description("VMagicMirror と同じ基準位置に、キャラクターの体格(胸の高さ・腕の長さ)に合わせて置き直します。")]
         public void PlaceInFrontOfCharacter()
         {
             var character = Scene?.GetAssets<CharacterAsset>().FirstOrDefault(c => c.Active && c.GameObject != null);
             var basePos = Vector3.zero;
             var baseRot = Quaternion.identity;
+            var heightFactor = 1f;
+            var armFactor = 1f;
             if (character != null)
             {
                 basePos = character.GameObject.transform.position;
                 baseRot = character.GameObject.transform.rotation;
+                GetBodyFactors(character, out heightFactor, out armFactor);
             }
 
             if (Transform == null) return;
-            Transform.Position = basePos + baseRot * DefaultLocalPosition;
+            var p = DefaultLocalPosition;
+            var scaled = new Vector3(p.x * armFactor, p.y * heightFactor, p.z * armFactor);
+            Transform.Position = basePos + baseRot * scaled;
             Transform.Rotation = (baseRot * Quaternion.Euler(DefaultLocalEuler)).eulerAngles;
-            Transform.Scale = Vector3.one * DefaultScale;
+            Transform.Scale = Vector3.one * (DefaultScale * armFactor);
             if (GameObject != null) Transform.ApplyAsLocalTransform(GameObject.transform);
             BroadcastDataInput(nameof(Transform));
+        }
+
+        /// <summary>
+        /// VMagicMirror SettingAutoAdjuster: device layout is scaled by chest height (y) and arm length (x/z)
+        /// relative to VMM's reference avatar (chest 0.89 m, upper+lower arm 0.378 m).
+        /// </summary>
+        public static void GetBodyFactors(CharacterAsset character, out float heightFactor, out float armFactor)
+        {
+            heightFactor = 1f;
+            armFactor = 1f;
+            var animator = character?.Animator;
+            if (animator == null || character.GameObject == null) return;
+            var rootY = character.GameObject.transform.position.y;
+
+            var chest = animator.GetBoneTransform(HumanBodyBones.Chest);
+            var spine = animator.GetBoneTransform(HumanBodyBones.Spine);
+            if (chest != null) heightFactor = (chest.position.y - rootY) / 0.89008f;
+            else if (spine != null) heightFactor = (spine.position.y - rootY) / 0.78448f;
+
+            var upper = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+            var lower = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+            var hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+            if (upper != null && lower != null && hand != null)
+            {
+                var armLength = Vector3.Distance(upper.position, lower.position) + Vector3.Distance(lower.position, hand.position);
+                armFactor = armLength / 0.378f;
+            }
+
+            heightFactor = Mathf.Clamp(heightFactor, 0.3f, 3f);
+            armFactor = Mathf.Clamp(armFactor, 0.3f, 3f);
         }
 
         // ---- helpers for the hub -------------------------------------------------------------

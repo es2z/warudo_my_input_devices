@@ -122,7 +122,7 @@ namespace VmmDevices
 
         protected bool HideControllerIndex() => InputSource != VmmPadInputSource.UnityInputSystem;
 
-        protected override Vector3 DefaultLocalPosition => new Vector3(0f, 1.1f, 0.24f);
+        protected override Vector3 DefaultLocalPosition => new Vector3(0f, 1.0f, 0.24f); // VMM GamepadProvider.basePosition
         protected override Vector3 DefaultLocalEuler => new Vector3(-15f, 0f, 0f);
 
         protected override Color GetSlotColor(int slot)
