@@ -42,6 +42,18 @@ namespace VmmDevices
         [Description("半透明表示に使うシェーダー。表示がおかしい場合は切り替えてください。")]
         public VmmShaderMode ShaderMode = VmmShaderMode.Auto;
 
+        // Bumped when default values change, so settings saved with old defaults can be upgraded (see MigrateFrom).
+        [DataInput(999)]
+        [Hidden]
+        public int DataVersion;
+
+        protected virtual int CurrentDataVersion => 1;
+
+        /// <summary>Upgrade values saved by an older version. Only change values that still equal the old default.</summary>
+        protected virtual void MigrateFrom(int version)
+        {
+        }
+
         protected Material SharedMaterial;
         protected readonly List<VmmGlowPart> Parts = new List<VmmGlowPart>();
         protected readonly MaterialPropertyBlock Block = new MaterialPropertyBlock();
@@ -138,6 +150,12 @@ namespace VmmDevices
             base.OnUpdate();
             if (!Active || GameObject == null) return;
 
+            if (DataVersion < CurrentDataVersion)
+            {
+                MigrateFrom(DataVersion);
+                SetDataInput(nameof(DataVersion), CurrentDataVersion, true);
+            }
+
             if (_builtShaderMode != ShaderMode)
             {
                 CreateMaterial();
@@ -178,6 +196,7 @@ namespace VmmDevices
         public override void OnUserAddToScene()
         {
             base.OnUserAddToScene();
+            DataVersion = CurrentDataVersion; // new asset: already uses current defaults
             PlaceInFrontOfCharacter();
         }
 

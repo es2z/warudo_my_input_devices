@@ -1,66 +1,182 @@
-// Key layout / finger mapping ported from VMagicMirror KeyboardProvider (MIT License).
+// Physical keyboard layouts (ANSI-style key widths) with finger assignment.
+// Key names are Warudo Keystroke enum names, so a pressed key maps 1:1 to a key on the model.
+// Display-only keys (modifiers etc. that Warudo does not report) use names prefixed with "*".
+// Finger assignment follows touch typing / VMagicMirror KeyboardProvider (MIT License).
 using System.Collections.Generic;
+using Warudo.Core.Attributes;
 using Warudo.Plugins.Core.Events;
 
 namespace VmmDevices
 {
+    public enum VmmKeyboardLayout
+    {
+        [Label("コンパクト (テンキー・ナビキーなし / 矢印あり)")] Compact,
+        [Label("テンキーレス (ナビキーあり)")] Tenkeyless,
+        [Label("フルサイズ (テンキーあり)")] Full,
+    }
+
+    public sealed class KeyDef
+    {
+        public string Name;
+        public int Row;        // 0 = space row (near) .. 5 = function row (far)
+        public float X;        // key centre, in key units from the left edge of the main block
+        public float Width;    // in key units
+        public int Finger;     // 0-4 left thumb..little, 5-9 right thumb..little
+    }
+
     public static class KeyboardLayout
     {
-        // Rows are counted from the near side (row 0 = Ctrl/Space row, row 5 = Esc/F-key row).
-        // "_" entries are spacers: drawn as keys but never typed (same as VMM).
-        public static readonly string[][] KeyCodeNames =
-        {
-            new[] { "LControlKey", "LWin", "LMenu", "_", "_", "_", "Space", "_", "_", "_", "_", "_", "_", "RMenu", "RControlKey", "Left", "Down", "Right", "NumPad0", "_", "Decimal", "_" },
-            new[] { "LShiftKey", "_", "Z", "X", "C", "V", "B", "N", "M", "Oemcomma", "OemPeriod", "OemQuestion", "OemBackslash", "_", "RShiftKey", "_", "Up", "_", "NumPad1", "NumPad2", "NumPad3", "_" },
-            new[] { "CapsLock", "_", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Oemplus", "OemSemicolon", "OemCloseBrackets", "Enter", "_", "_", "_", "NumPad4", "NumPad5", "NumPad6", "_" },
-            new[] { "Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "Oemtilde", "OemOpenBrackets", "_", "_", "Delete", "End", "PageDown", "NumPad7", "NumPad8", "NumPad9", "Add" },
-            new[] { "_", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D0", "OemMinus", "OemQuotes", "OemPipe", "Back", "Insert", "Home", "PageUp", "NumLock", "Divide", "Multiply", "Subtract" },
-            new[] { "Escape", "_", "_", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "PrintScreen", "Scroll", "Pause" },
-        };
+        /// <summary>The G|H boundary (in key units) - the keyboard origin, so both hands are centred.</summary>
+        public const float CenterX = 6.75f;
 
-        // Arc layout parameters (radius per row [m], angle offset/step per row [deg]).
-        public static readonly float[] Radius = { 0.2f, 0.26f, 0.32f, 0.38f, 0.44f, 0.50f };
-        public static readonly float[] AngleOffset = { 0.0f, 2.5f, 0.0f, 2.0f, 0.0f, 0.0f };
-        public static readonly float[] AnglePerItem = { 5.0f, 5.0f, 4.0f, 4.0f, 3.0f, 3.0f };
-
-        // Finger numbers: 0-4 = left thumb..little, 5-9 = right thumb..little.
         public const int LeftThumb = 0, LeftIndex = 1, LeftMiddle = 2, LeftRing = 3, LeftLittle = 4;
         public const int RightThumb = 5, RightIndex = 6, RightMiddle = 7, RightRing = 8, RightLittle = 9;
-
-        private static readonly Dictionary<string, int> FingerMapper = new Dictionary<string, int>
-        {
-            ["LControlKey"] = 4, ["LWin"] = 4, ["LMenu"] = 4, ["Space"] = 0, ["RMenu"] = 9, ["RControlKey"] = 9,
-            ["LShiftKey"] = 4, ["Z"] = 4, ["X"] = 3, ["C"] = 2, ["V"] = 1, ["B"] = 1, ["N"] = 6, ["M"] = 6,
-            ["Oemcomma"] = 6, ["OemPeriod"] = 7, ["OemQuestion"] = 7, ["OemBackslash"] = 8, ["RShiftKey"] = 9,
-            ["CapsLock"] = 4, ["A"] = 4, ["S"] = 3, ["D"] = 2, ["F"] = 1, ["G"] = 1, ["H"] = 6, ["J"] = 6,
-            ["K"] = 7, ["L"] = 8, ["Oemplus"] = 8, ["OemSemicolon"] = 8, ["OemCloseBrackets"] = 8, ["Enter"] = 9,
-            ["Tab"] = 4, ["Q"] = 4, ["W"] = 3, ["E"] = 2, ["R"] = 1, ["T"] = 1, ["Y"] = 6, ["U"] = 6, ["I"] = 6,
-            ["O"] = 7, ["P"] = 8, ["Oemtilde"] = 8, ["OemOpenBrackets"] = 8,
-            ["D1"] = 4, ["D2"] = 3, ["D3"] = 2, ["D4"] = 1, ["D5"] = 1, ["D6"] = 1, ["D7"] = 6, ["D8"] = 7,
-            ["D9"] = 7, ["D0"] = 8, ["OemMinus"] = 8, ["OemQuotes"] = 8, ["OemPipe"] = 8, ["Back"] = 8,
-            ["Escape"] = 4, ["F1"] = 3, ["F2"] = 3, ["F3"] = 2, ["F4"] = 2, ["F5"] = 1, ["F6"] = 1, ["F7"] = 6,
-            ["F8"] = 6, ["F9"] = 7, ["F10"] = 7, ["F11"] = 8, ["F12"] = 8,
-            ["PrintScreen"] = 7, ["Scroll"] = 7, ["Pause"] = 7,
-            ["Left"] = 6, ["Down"] = 7, ["Right"] = 8, ["Up"] = 7,
-            ["Delete"] = 6, ["End"] = 7, ["PageDown"] = 8, ["Insert"] = 6, ["Home"] = 7, ["PageUp"] = 8,
-            ["NumPad0"] = 6, ["Decimal"] = 8, ["NumPad1"] = 6, ["NumPad2"] = 7, ["NumPad3"] = 8,
-            ["NumPad4"] = 6, ["NumPad5"] = 7, ["NumPad6"] = 8, ["NumPad7"] = 6, ["NumPad8"] = 7, ["NumPad9"] = 8,
-            ["NumLock"] = 6, ["Divide"] = 7, ["Multiply"] = 8, ["Subtract"] = 8, ["Add"] = 8,
-        };
 
         /// <summary>VMM RandomKeyboardKeys: keys used when "randomize" is on (keeps arm motion moderate).</summary>
         public static readonly string[] RandomKeyNames =
         {
             "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
             "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
-            "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D0",
+            "Number1", "Number2", "Number3", "Number4", "Number5", "Number6", "Number7", "Number8", "Number9", "Number0",
         };
 
-        public static int GetFinger(string key) => FingerMapper.TryGetValue(key, out var f) ? f : LeftLittle;
+        private static readonly Dictionary<string, int> Fingers = new Dictionary<string, int>
+        {
+            // left hand
+            ["*LCtrl"] = 4, ["*LWin"] = 4, ["*LAlt"] = 0, ["*LShift"] = 4, ["CapsLock"] = 4, ["Tab"] = 4,
+            ["Backquote"] = 4, ["Escape"] = 4, ["Number1"] = 4, ["Q"] = 4, ["A"] = 4, ["Z"] = 4,
+            ["Number2"] = 3, ["W"] = 3, ["S"] = 3, ["X"] = 3, ["F1"] = 3, ["F2"] = 3,
+            ["Number3"] = 2, ["E"] = 2, ["D"] = 2, ["C"] = 2, ["F3"] = 2, ["F4"] = 2,
+            ["Number4"] = 1, ["Number5"] = 1, ["R"] = 1, ["T"] = 1, ["F"] = 1, ["G"] = 1, ["V"] = 1, ["B"] = 1,
+            ["F5"] = 1, ["F6"] = 1,
+            ["Space"] = 0,
+            // right hand
+            ["Number6"] = 6, ["Number7"] = 6, ["Y"] = 6, ["U"] = 6, ["H"] = 6, ["J"] = 6, ["N"] = 6, ["M"] = 6,
+            ["F7"] = 6, ["F8"] = 6,
+            ["Number8"] = 7, ["I"] = 7, ["K"] = 7, ["Comma"] = 7, ["F9"] = 7, ["F10"] = 7,
+            ["Number9"] = 8, ["O"] = 8, ["L"] = 8, ["Period"] = 8, ["F11"] = 8,
+            ["Number0"] = 9, ["Minus"] = 9, ["EqualsKey"] = 9, ["Backspace"] = 9, ["P"] = 9, ["OpenBracket"] = 9,
+            ["CloseBracket"] = 9, ["BackSlash"] = 9, ["Semicolon"] = 9, ["Quote"] = 9, ["Enter"] = 9, ["Slash"] = 9,
+            ["*RShift"] = 9, ["F12"] = 9, ["*RAlt"] = 5, ["*RCtrl"] = 9, ["*Fn"] = 9,
+            // arrows / navigation / numpad (right hand)
+            ["Left"] = 6, ["Down"] = 7, ["Up"] = 7, ["Right"] = 8,
+            ["Printscreen"] = 6, ["ScrollLock"] = 7, ["*Pause"] = 8,
+            ["Insert"] = 6, ["Home"] = 7, ["PageUp"] = 8, ["Delete"] = 6, ["End"] = 7, ["PageDown"] = 8,
+            ["NumLock"] = 6, ["NumPadDivide"] = 7, ["NumPadMultiply"] = 8, ["NumPadSubtract"] = 9,
+            ["NumPad7"] = 6, ["NumPad8"] = 7, ["NumPad9"] = 8, ["NumPadAdd"] = 9,
+            ["NumPad4"] = 6, ["NumPad5"] = 7, ["NumPad6"] = 8,
+            ["NumPad1"] = 6, ["NumPad2"] = 7, ["NumPad3"] = 8, ["NumPadEnter"] = 9,
+            ["NumPad0"] = 5, ["NumPadDelete"] = 8,
+        };
 
         public static bool IsLeftHandFinger(int finger) => finger < 5;
 
-        /// <summary>Horizontal offset (in keyboard-right units, metres) from the key centre to the wrist line, per finger.</summary>
+        public static List<KeyDef> Build(VmmKeyboardLayout layout)
+        {
+            var keys = new List<KeyDef>();
+            var compact = layout == VmmKeyboardLayout.Compact;
+
+            // ---- main block (15u wide) ----
+            Row(keys, 5, 0f, ("Escape", 1f), (null, 1f), ("F1", 1f), ("F2", 1f), ("F3", 1f), ("F4", 1f), (null, 0.5f),
+                ("F5", 1f), ("F6", 1f), ("F7", 1f), ("F8", 1f), (null, 0.5f), ("F9", 1f), ("F10", 1f), ("F11", 1f), ("F12", 1f));
+            Row(keys, 4, 0f, ("Backquote", 1f), ("Number1", 1f), ("Number2", 1f), ("Number3", 1f), ("Number4", 1f), ("Number5", 1f),
+                ("Number6", 1f), ("Number7", 1f), ("Number8", 1f), ("Number9", 1f), ("Number0", 1f), ("Minus", 1f), ("EqualsKey", 1f),
+                ("Backspace", 2f));
+            Row(keys, 3, 0f, ("Tab", 1.5f), ("Q", 1f), ("W", 1f), ("E", 1f), ("R", 1f), ("T", 1f), ("Y", 1f), ("U", 1f), ("I", 1f),
+                ("O", 1f), ("P", 1f), ("OpenBracket", 1f), ("CloseBracket", 1f), ("BackSlash", 1.5f));
+            Row(keys, 2, 0f, ("CapsLock", 1.75f), ("A", 1f), ("S", 1f), ("D", 1f), ("F", 1f), ("G", 1f), ("H", 1f), ("J", 1f), ("K", 1f),
+                ("L", 1f), ("Semicolon", 1f), ("Quote", 1f), ("Enter", 2.25f));
+
+            if (compact)
+            {
+                // 75%-style: right shift shortened, arrow cluster tucked into the bottom-right corner.
+                Row(keys, 1, 0f, ("*LShift", 2.25f), ("Z", 1f), ("X", 1f), ("C", 1f), ("V", 1f), ("B", 1f), ("N", 1f), ("M", 1f),
+                    ("Comma", 1f), ("Period", 1f), ("Slash", 1f), ("*RShift", 1f), ("Up", 1f)); // Up sits above Down
+                Row(keys, 0, 0f, ("*LCtrl", 1.25f), ("*LWin", 1.25f), ("*LAlt", 1.25f), ("Space", 6.25f), ("*RAlt", 1f), ("*Fn", 1f),
+                    ("*RCtrl", 1f), (null, 0.25f), ("Left", 1f), ("Down", 1f), ("Right", 1f));
+            }
+            else
+            {
+                Row(keys, 1, 0f, ("*LShift", 2.25f), ("Z", 1f), ("X", 1f), ("C", 1f), ("V", 1f), ("B", 1f), ("N", 1f), ("M", 1f),
+                    ("Comma", 1f), ("Period", 1f), ("Slash", 1f), ("*RShift", 2.75f));
+                Row(keys, 0, 0f, ("*LCtrl", 1.25f), ("*LWin", 1.25f), ("*LAlt", 1.25f), ("Space", 6.25f), ("*RAlt", 1.25f), ("*Fn", 1.25f),
+                    ("*RCtrl", 1.25f));
+
+                // navigation cluster
+                const float nav = 15.25f;
+                Row(keys, 5, nav, ("Printscreen", 1f), ("ScrollLock", 1f), ("*Pause", 1f));
+                Row(keys, 4, nav, ("Insert", 1f), ("Home", 1f), ("PageUp", 1f));
+                Row(keys, 3, nav, ("Delete", 1f), ("End", 1f), ("PageDown", 1f));
+                Row(keys, 1, nav, (null, 1f), ("Up", 1f));
+                Row(keys, 0, nav, ("Left", 1f), ("Down", 1f), ("Right", 1f));
+            }
+
+            if (layout == VmmKeyboardLayout.Full)
+            {
+                const float pad = 18.5f;
+                Row(keys, 4, pad, ("NumLock", 1f), ("NumPadDivide", 1f), ("NumPadMultiply", 1f), ("NumPadSubtract", 1f));
+                Row(keys, 3, pad, ("NumPad7", 1f), ("NumPad8", 1f), ("NumPad9", 1f), ("NumPadAdd", 1f));
+                Row(keys, 2, pad, ("NumPad4", 1f), ("NumPad5", 1f), ("NumPad6", 1f));
+                Row(keys, 1, pad, ("NumPad1", 1f), ("NumPad2", 1f), ("NumPad3", 1f), ("NumPadEnter", 1f));
+                Row(keys, 0, pad, ("NumPad0", 2f), ("NumPadDelete", 1f));
+            }
+
+            foreach (var k in keys)
+            {
+                k.Finger = Fingers.TryGetValue(k.Name, out var f) ? f : k.X < CenterX ? LeftLittle : RightLittle;
+            }
+
+            return keys;
+        }
+
+        private static void Row(List<KeyDef> keys, int row, float startX, params (string name, float width)[] items)
+        {
+            var x = startX;
+            foreach (var (name, width) in items)
+            {
+                if (name != null) keys.Add(new KeyDef { Name = name, Row = row, X = x + width * 0.5f, Width = width });
+                x += width;
+            }
+        }
+
+        /// <summary>
+        /// When the pressed key does not exist on the chosen layout, animate a nearby key instead
+        /// (so the hand still moves, e.g. numpad digits -> number row on a compact keyboard).
+        /// </summary>
+        public static string Fallback(string name)
+        {
+            switch (name)
+            {
+                case "Insert":
+                case "Home":
+                case "PageUp":
+                    return "Backspace";
+                case "Delete":
+                case "End":
+                case "PageDown":
+                    return "BackSlash";
+                case "Printscreen":
+                case "ScrollLock":
+                    return "F12";
+                case "NumPadDivide": return "Slash";
+                case "NumPadMultiply": return "Number8";
+                case "NumPadSubtract": return "Minus";
+                case "NumPadAdd":
+                case "NumPadEquals":
+                    return "EqualsKey";
+                case "NumPadEnter": return "Enter";
+                case "NumPadDelete":
+                case "NumPadSeparator":
+                    return "Period";
+                case "NumPadClear": return "Number5";
+                default:
+                    if (name.StartsWith("NumPad") && name.Length == 7 && char.IsDigit(name[6])) return "Number" + name[6];
+                    if (name.Length >= 3 && name[0] == 'F' && char.IsDigit(name[1])) return "F12"; // F13-F24
+                    return null;
+            }
+        }
+
+        /// <summary>Horizontal offset (in key-row direction, metres at 19 mm pitch) from the key centre to the wrist line, per finger.</summary>
         public static float FingerOffset(int finger)
         {
             const float unit = 0.015f;
@@ -80,67 +196,6 @@ namespace VmmDevices
             }
         }
 
-        /// <summary>Warudo Keystroke (SharpHook key code) -> VMM key name. Returns null when not mapped.</summary>
-        public static string FromKeystroke(Keystroke k)
-        {
-            var name = k.ToString();
-            if (name.Length == 1) return name; // A-Z
-            if (name.StartsWith("Number") && name.Length == 7) return "D" + name.Substring(6); // Number1 -> D1
-            if (name.StartsWith("NumPad") && name.Length == 7 && char.IsDigit(name[6])) return name; // NumPad0-9
-            if (name.Length >= 2 && name[0] == 'F' && char.IsDigit(name[1]))
-            {
-                // F1..F24 -> F1..F12 (F13+ fall back to F12)
-                if (int.TryParse(name.Substring(1), out var n)) return "F" + Mathf.Clamp(n, 1, 12);
-            }
-
-            switch (name)
-            {
-                case "Minus": return "OemMinus";
-                case "EqualsKey": return "Oemplus";        // JP ';' position (VK_OEM_PLUS)
-                case "Backspace": return "Back";
-                case "Tab": return "Tab";
-                case "CapsLock": return "CapsLock";
-                case "OpenBracket": return "OemOpenBrackets";
-                case "CloseBracket": return "OemCloseBrackets";
-                case "BackSlash": return "OemPipe";
-                case "Semicolon": return "OemSemicolon";
-                case "Quote": return "OemQuotes";
-                case "Backquote": return "Oemtilde";
-                case "Enter": return "Enter";
-                case "Comma": return "Oemcomma";
-                case "Period": return "OemPeriod";
-                case "Slash": return "OemQuestion";
-                case "Space": return "Space";
-                case "Printscreen": return "PrintScreen";
-                case "ScrollLock": return "Scroll";
-                case "Insert": return "Insert";
-                case "Delete": return "Delete";
-                case "Home": return "Home";
-                case "End": return "End";
-                case "PageUp": return "PageUp";
-                case "PageDown": return "PageDown";
-                case "Up": return "Up";
-                case "Down": return "Down";
-                case "Left": return "Left";
-                case "Right": return "Right";
-                case "Escape": return "Escape";
-                case "NumLock": return "NumLock";
-                case "NumPadDivide": return "Divide";
-                case "NumPadMultiply": return "Multiply";
-                case "NumPadSubtract": return "Subtract";
-                case "NumPadAdd": return "Add";
-                case "NumPadEnter": return "Add";
-                case "NumPadEquals": return "Add";
-                case "NumPadSeparator": return "Decimal";
-                case "NumPadDelete": return "Decimal";
-                case "NumPadClear": return "NumPad5";
-                default: return null;
-            }
-        }
-
-        private static class Mathf
-        {
-            public static int Clamp(int v, int min, int max) => v < min ? min : v > max ? max : v;
-        }
+        public static string FromKeystroke(Keystroke k) => k.ToString();
     }
 }

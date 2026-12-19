@@ -64,6 +64,9 @@ namespace VmmDevices
 
         public bool IsPressed { get; private set; }
 
+        /// <summary>Set by the hub: the character's rotation (mouse movement is interpreted in this frame).</summary>
+        public Quaternion? ReferenceRotation { get; set; }
+
         protected override Vector3 DefaultLocalPosition => new Vector3(0.28f, 0.95f, 0.34f);
 
         protected override int LayoutHash()
@@ -129,7 +132,18 @@ namespace VmmDevices
 
             var metresPerPixel = PadWidth / Mathf.Max(1f, PixelsPerPadWidth);
             // Screen Y grows downwards; moving the mouse "up" moves the finger away from the body (+forward).
-            _finger += new Vector2(dx * metresPerPixel, -dy * metresPerPixel);
+            var delta = new Vector2(dx * metresPerPixel, -dy * metresPerPixel);
+            if (ReferenceRotation.HasValue && Root != null)
+            {
+                // Express the movement in the character's frame, then project it onto the pad,
+                // so rotating the pad does not rotate/invert the finger movement.
+                var world = ReferenceRotation.Value * new Vector3(delta.x, 0f, delta.y);
+                var local = Quaternion.Inverse(Root.rotation) * world;
+                var planar = new Vector2(local.x, local.z);
+                if (planar.sqrMagnitude > 1e-12f) delta = planar.normalized * delta.magnitude;
+            }
+
+            _finger += delta;
             ClampFinger();
             return true;
         }

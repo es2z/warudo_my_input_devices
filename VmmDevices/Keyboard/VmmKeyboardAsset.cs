@@ -1,4 +1,4 @@
-// VMM-style translucent arc keyboard.
+// VMM-style translucent keyboard with real key widths, optional arc and optional left/right split.
 using System.Collections.Generic;
 using UnityEngine;
 using Warudo.Core.Attributes;
@@ -16,24 +16,52 @@ namespace VmmDevices
         public bool RandomizeKeys = false;
 
         [DataInput(201)]
-        [Label("スペーサーのキーも表示")]
-        public bool ShowSpacerKeys = true;
+        [Label("配列")]
+        [Description("配列に無いキー(コンパクトでの Home やテンキーなど)は、近いキーを叩く動きで代用します。")]
+        public VmmKeyboardLayout Layout = VmmKeyboardLayout.Compact;
 
         [DataInput(202)]
-        [Label("キーの大きさ (m)")]
-        [FloatSlider(0.005f, 0.03f, 0.001f)]
-        public float KeySize = 0.016f;
+        [Label("左右分離")]
+        public bool Split = false;
 
         [DataInput(203)]
+        [Label("左右の間隔 (m)")]
+        [HiddenIf(nameof(Split), Is.False)]
+        [FloatSlider(0f, 0.5f, 0.005f)]
+        public float SplitGap = 0.12f;
+
+        [DataInput(204)]
+        [Label("左右の角度 (度)")]
+        [Description("正の値で「ハの字」(左右それぞれの奥側が内向き、前腕の向きに揃う形)になります。")]
+        [HiddenIf(nameof(Split), Is.False)]
+        [FloatSlider(-30f, 30f, 0.5f)]
+        public float SplitAngle = 10f;
+
+        [DataInput(205)]
+        [Label("弧の半径 (m, 0 = まっすぐ)")]
+        [Description("VMagicMirror のように手前側を中心に弧を描く配置にします。左右分離のときは使いません。")]
+        [HiddenIf(nameof(Split), Is.True)]
+        [FloatSlider(0f, 2f, 0.01f)]
+        public float ArcRadius = 0.45f;
+
+        [DataInput(206)]
+        [Label("キーの間隔 (m)")]
+        [FloatSlider(0.012f, 0.03f, 0.0005f)]
+        public float KeyPitch = 0.019f;
+
+        [DataInput(207)]
+        [Label("キーの大きさ (m)")]
+        [FloatSlider(0.005f, 0.03f, 0.0005f)]
+        public float KeySize = 0.017f;
+
+        [DataInput(208)]
         [Label("キーの厚み (m)")]
-        [FloatSlider(0.001f, 0.02f, 0.001f)]
+        [FloatSlider(0.001f, 0.02f, 0.0005f)]
         public float KeyThickness = 0.004f;
 
         public sealed class KeyInfo
         {
             public string Name;
-            public int Row;
-            public int Col;
             public int Finger;
             public Transform Transform;
             public VmmGlowPart Part;
@@ -43,15 +71,31 @@ namespace VmmDevices
         private readonly Dictionary<string, KeyInfo> _keys = new Dictionary<string, KeyInfo>();
         private readonly Dictionary<Keystroke, string> _heldKeys = new Dictionary<Keystroke, string>();
 
-        // Row 0 (space) sits at the origin and the arc extends forward; scaled so F/J end up ~0.38 m in front.
-        protected override Vector3 DefaultLocalPosition => new Vector3(0f, 0.95f, 0.30f);
-        protected override float DefaultScale => 0.7f;
+        // Space row sits at the origin, rows extend forward (+Z); origin is the G|H boundary.
+        protected override Vector3 DefaultLocalPosition => new Vector3(0f, 0.92f, 0.28f);
+
+        protected override int CurrentDataVersion => 2;
+
+        protected override void MigrateFrom(int version)
+        {
+            // v1 used VMagicMirror's angle-per-index arc at a default scale of 0.7; v2 is real-size.
+            if (version < 2 && Transform != null && Mathf.Abs(Transform.Scale.x - 0.7f) < 0.0001f)
+            {
+                Transform.Scale = Vector3.one;
+                BroadcastDataInput(nameof(Transform));
+            }
+        }
 
         protected override int LayoutHash()
         {
             unchecked
             {
-                var h = ShowSpacerKeys ? 1 : 0;
+                var h = (int)Layout;
+                h = h * 31 + (Split ? 1 : 0);
+                h = h * 31 + SplitGap.GetHashCode();
+                h = h * 31 + SplitAngle.GetHashCode();
+                h = h * 31 + ArcRadius.GetHashCode();
+                h = h * 31 + KeyPitch.GetHashCode();
                 h = h * 31 + KeySize.GetHashCode();
                 h = h * 31 + KeyThickness.GetHashCode();
                 return h;
@@ -61,44 +105,66 @@ namespace VmmDevices
         protected override void BuildModel(Transform root)
         {
             _keys.Clear();
-            var zOffset = -KeyboardLayout.Radius[0] * Vector3.forward;
-            for (var i = 0; i < KeyboardLayout.KeyCodeNames.Length; i++)
+            var p = KeyPitch;
+            var homeZ = 2f * p;
+            var defs = KeyboardLayout.Build(Layout);
+
+            if (Split)
             {
-                var names = KeyboardLayout.KeyCodeNames[i];
-                var angleAdjust = KeyboardLayout.AngleOffset[i] - names.Length * 0.5f * KeyboardLayout.AnglePerItem[i];
-                for (var j = 0; j < names.Length; j++)
+                // A split board has a space key on each half.
+                var space = defs.Find(d => d.Name == "Space");
+                if (space != null)
                 {
-                    var name = names[j];
-                    var isSpacer = name == "_";
-                    if (isSpacer && !ShowSpacerKeys) continue;
-
-                    var angleDeg = j * KeyboardLayout.AnglePerItem[i] + angleAdjust;
-                    var rad = angleDeg * Mathf.Deg2Rad;
-                    var pos = KeyboardLayout.Radius[i] * new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad)) + zOffset;
-                    var mr = AddPart("Key " + name, root, PrimitiveType.Cube, pos, new Vector3(0f, angleDeg, 0f),
-                        new Vector3(KeySize, KeyThickness, KeySize), 0, out var part);
-                    if (isSpacer) continue;
-
-                    _keys[name] = new KeyInfo
-                    {
-                        Name = name,
-                        Row = i,
-                        Col = j,
-                        Finger = KeyboardLayout.GetFinger(name),
-                        Transform = mr.transform,
-                        Part = part,
-                    };
+                    space.Width = 2.75f;
+                    space.X = KeyboardLayout.CenterX - 1.6f;
+                    defs.Add(new KeyDef { Name = "*SpaceR", Row = 0, Width = 2.75f, X = KeyboardLayout.CenterX + 1.6f, Finger = KeyboardLayout.RightThumb });
                 }
+            }
+
+            foreach (var def in defs)
+            {
+                var x = (def.X - KeyboardLayout.CenterX) * p;
+                var z = (def.Row == 5 ? 5.5f : def.Row) * p;
+                var pos = new Vector3(x, 0f, z);
+                var yaw = 0f;
+
+                if (Split)
+                {
+                    var left = KeyboardLayout.IsLeftHandFinger(def.Finger);
+                    var side = left ? -1f : 1f;
+                    var pivot = new Vector3(side * SplitGap * 0.5f, 0f, homeZ);
+                    yaw = left ? SplitAngle : -SplitAngle;
+                    pos = pivot + Quaternion.Euler(0f, yaw, 0f) * (new Vector3(x + side * SplitGap * 0.5f, 0f, z) - pivot);
+                }
+                else if (ArcRadius > 0.01f)
+                {
+                    var r = ArcRadius + z;
+                    var angle = x / r;
+                    pos = new Vector3(r * Mathf.Sin(angle), 0f, r * Mathf.Cos(angle) - ArcRadius);
+                    yaw = angle * Mathf.Rad2Deg;
+                }
+
+                var width = Mathf.Max(0.002f, def.Width * p - (p - KeySize));
+                var mr = AddPart("Key " + def.Name, root, PrimitiveType.Cube, pos, new Vector3(0f, yaw, 0f),
+                    new Vector3(width, KeyThickness, KeySize), 0, out var part);
+                if (def.Name.StartsWith("*")) continue; // display-only key
+
+                _keys[def.Name] = new KeyInfo { Name = def.Name, Finger = def.Finger, Transform = mr.transform, Part = part };
             }
         }
 
         // ---- API for the hub ----------------------------------------------------------------
 
-        /// <summary>Resolve a pressed physical key to the key to animate (applies randomisation). Null = ignore.</summary>
+        /// <summary>Resolve a pressed physical key to the key to animate (fallback + randomisation). Null = ignore.</summary>
         public string ResolveKeyDown(Keystroke keystroke)
         {
             var name = KeyboardLayout.FromKeystroke(keystroke);
-            if (name == null || !_keys.ContainsKey(name)) return null;
+            if (!_keys.ContainsKey(name))
+            {
+                name = KeyboardLayout.Fallback(name);
+                if (name == null || !_keys.ContainsKey(name)) return null;
+            }
+
             if (RandomizeKeys)
             {
                 name = KeyboardLayout.RandomKeyNames[Random.Range(0, KeyboardLayout.RandomKeyNames.Length)];
@@ -129,13 +195,12 @@ namespace VmmDevices
         /// <summary>World position of the key top surface, shifted by the finger offset (where the wrist line should be).</summary>
         public Vector3 GetFingerTarget(KeyInfo key)
         {
+            var t = key.Transform;
             var s = WorldScale;
-            return key.Transform.position
-                   + Up * (KeyThickness * 0.5f * s)
-                   + Right * (KeyboardLayout.FingerOffset(key.Finger) * s);
+            return t.position
+                   + t.up * (KeyThickness * 0.5f * s)
+                   + t.right * (KeyboardLayout.FingerOffset(key.Finger) * (KeyPitch / 0.019f) * s);
         }
-
-        public Vector3 GetKeyTop(KeyInfo key) => key.Transform.position + Up * (KeyThickness * 0.5f * WorldScale);
 
         public void Flash(KeyInfo key)
         {

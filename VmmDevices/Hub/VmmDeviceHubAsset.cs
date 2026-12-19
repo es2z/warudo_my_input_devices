@@ -239,6 +239,17 @@ namespace VmmDevices
         [FloatSlider(0f, 0.03f, 0.001f)]
         public float GamepadButtonDip = 0.01f;
 
+        [DataInput(81)]
+        [Label("タッチパッド: 手首を腕の向きに合わせる (0=パッドの向き / 1=腕の向き)")]
+        [Description("1 にすると、パッドをどの向きに回しても手首は肩から指先への方向を向くので、腕がねじれません。")]
+        [FloatSlider(0f, 1f, 0.05f)]
+        public float TouchpadWristFollowArm = 1f;
+
+        [DataInput(82)]
+        [Label("キーボード: 手首を腕の向きに合わせる (0=キーの向き / 1=腕の向き)")]
+        [FloatSlider(0f, 1f, 0.05f)]
+        public float KeyboardWristFollowArm = 0.5f;
+
         // Persisted so a hand pose we enabled is turned off again after a scene reload / hot reload.
         [DataInput(90)]
         [Hidden]
@@ -355,7 +366,14 @@ namespace VmmDevices
             ApplyToCharacter(_left);
             ApplyToCharacter(_right);
 
-            if (Touchpad != null) Touchpad.HandOnPad = _right.Mode == VmmHandMode.Touchpad && _right.RawWeight > 0.05f;
+            if (Touchpad != null)
+            {
+                Touchpad.HandOnPad = _right.Mode == VmmHandMode.Touchpad && _right.RawWeight > 0.05f;
+                // Mouse right/up = the character's right/forward, whatever way the pad is rotated.
+                Touchpad.ReferenceRotation = Character != null && Character.Active && Character.GameObject != null
+                    ? Character.GameObject.transform.rotation
+                    : (Quaternion?)null;
+            }
 
             UpdateStatus(dt);
         }
@@ -550,13 +568,46 @@ namespace VmmDevices
         private void ComputeKeyPose(HandState hand, VmmKeyboardAsset.KeyInfo key, out Vector3 pos, out Quaternion rot)
         {
             var keyRot = key.Transform.rotation;
-            var fwd = keyRot * Vector3.forward;
             var up = keyRot * Vector3.up;
-            pos = Keyboard.GetFingerTarget(key) + up * KeyboardHandHeight - fwd * HandToTipLength;
+            var tip = Keyboard.GetFingerTarget(key);
+            var dir = FingerDirection(hand.IsLeft, tip, up, keyRot * Vector3.forward, KeyboardWristFollowArm);
+            pos = tip + up * KeyboardHandHeight - dir * HandToTipLength;
             var offset = hand.IsLeft ? KeyboardLeftRotationOffset : KeyboardRightRotationOffset;
-            // VMM: keyboardRot * AngleAxis(left ? 90 : -90, up)  (VRM-normalised hand, fingers forward, palm down)
-            rot = keyRot * Quaternion.Euler(offset) * Quaternion.AngleAxis(hand.IsLeft ? 90f : -90f, Vector3.up);
+            rot = HandRotationOnSurface(hand.IsLeft, dir, up, offset);
         }
+
+        // ---- wrist orientation helpers -------------------------------------------------------
+
+        private Vector3 ShoulderPosition(bool left, Vector3 fallback)
+        {
+            var animator = Character != null && Character.Active ? Character.Animator : null;
+            if (animator == null) return fallback;
+            var t = animator.GetBoneTransform(left ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+            return t != null ? t.position : fallback;
+        }
+
+        /// <summary>
+        /// Finger direction on a surface: a blend of the device's forward and the shoulder→fingertip direction
+        /// (= roughly the forearm), both projected onto the surface. Following the arm keeps the wrist straight
+        /// however the device is rotated, so the IK never has to twist the arm.
+        /// </summary>
+        private Vector3 FingerDirection(bool left, Vector3 tip, Vector3 surfaceUp, Vector3 deviceForward, float followArm)
+        {
+            var dev = Vector3.ProjectOnPlane(deviceForward, surfaceUp);
+            var arm = Vector3.ProjectOnPlane(tip - ShoulderPosition(left, tip - dev.normalized * 0.4f), surfaceUp);
+            if (arm.sqrMagnitude < 1e-8f) arm = dev;
+            if (dev.sqrMagnitude < 1e-8f) dev = arm;
+            if (arm.sqrMagnitude < 1e-8f) return Vector3.forward;
+            dev.Normalize();
+            arm.Normalize();
+            // A device turned more than 90° away from the arm would demand an impossible wrist: follow the arm.
+            if (Vector3.Dot(dev, arm) < 0f) return arm;
+            return Vector3.Slerp(dev, arm, Mathf.Clamp01(followArm)).normalized;
+        }
+
+        /// <summary>VRM-normalised hand (identity = T-pose): fingers along <paramref name="fingerDir"/>, palm facing -<paramref name="up"/>.</summary>
+        private static Quaternion HandRotationOnSurface(bool left, Vector3 fingerDir, Vector3 up, Vector3 offsetEuler) =>
+            Quaternion.LookRotation(fingerDir, up) * Quaternion.Euler(offsetEuler) * Quaternion.AngleAxis(left ? 90f : -90f, Vector3.up);
 
         private void StartKeyMotion(HandState hand, VmmKeyboardAsset.KeyInfo key, bool down, bool snap)
         {
@@ -605,10 +656,10 @@ namespace VmmDevices
             var tip = Touchpad.FingerWorldPosition;
             var r = Touchpad.WorldRotation;
             var up = r * Vector3.up;
-            var fwd = r * Vector3.forward;
+            var dir = FingerDirection(false, tip, up, r * Vector3.forward, TouchpadWristFollowArm);
             var height = TouchpadHandHeight - (Touchpad.IsPressed ? ClickDip : 0f);
-            pos = tip + up * height - fwd * HandToTipLength;
-            rot = r * Quaternion.Euler(TouchpadRotationOffset) * Quaternion.AngleAxis(-90f, Vector3.up);
+            pos = tip + up * height - dir * HandToTipLength;
+            rot = HandRotationOnSurface(false, dir, up, TouchpadRotationOffset);
         }
 
         // ---- character binding ---------------------------------------------------------------

@@ -73,11 +73,36 @@ namespace VmmDevices
         [DataInput(220)]
         [Section("持ち手 (手首IKターゲット)")]
         [Label("左手首の位置 (右手は左右反転)")]
-        public Vector3 GripOffset = new Vector3(-0.085f, -0.02f, -0.065f);
+        [Description("パッドの中心から見た左手首の位置 (m)。X: 外側がマイナス / Y: 上 / Z: 奥。手が低いときは Y を上げてください。")]
+        public Vector3 GripOffset = DefaultGripOffset;
 
         [DataInput(221)]
         [Label("手首の回転補正 (右手は左右反転)")]
-        public Vector3 GripRotationOffset = new Vector3(30f, 0f, 0f);
+        [Description("X を増やすと指先が下を向きます。")]
+        public Vector3 GripRotationOffset = DefaultGripRotationOffset;
+
+        private static readonly Vector3 DefaultGripOffset = new Vector3(-0.075f, 0.015f, -0.07f);
+        private static readonly Vector3 DefaultGripRotationOffset = new Vector3(10f, 0f, 0f);
+
+        [Trigger(222)]
+        [Label("持ち手を既定値に戻す")]
+        public void ResetGrip()
+        {
+            SetDataInput(nameof(GripOffset), DefaultGripOffset, true);
+            SetDataInput(nameof(GripRotationOffset), DefaultGripRotationOffset, true);
+        }
+
+        protected override int CurrentDataVersion => 2;
+
+        protected override void MigrateFrom(int version)
+        {
+            // v1 defaults held the pad ~5-10 cm too low (wrist below the pad + fingers pitched 30° down).
+            if (version >= 2) return;
+            if ((GripOffset - new Vector3(-0.085f, -0.02f, -0.065f)).sqrMagnitude < 1e-8f)
+                SetDataInput(nameof(GripOffset), DefaultGripOffset, true);
+            if ((GripRotationOffset - new Vector3(30f, 0f, 0f)).sqrMagnitude < 1e-6f)
+                SetDataInput(nameof(GripRotationOffset), DefaultGripRotationOffset, true);
+        }
 
         private const int ButtonCount = 18;
         private readonly bool[] _pressed = new bool[ButtonCount];
