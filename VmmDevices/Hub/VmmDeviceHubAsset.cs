@@ -317,6 +317,8 @@ namespace VmmDevices
 
             // keyboard
             public string CurrentKey;
+            public VmmKeyboardAsset.KeyInfo RestKey; // last key the hand went to (pose is refreshed from it)
+            public bool RestKeyDown;
             public Vector3 TypeFrom, TypeTo, TypePos;
             public Quaternion TypeFromRot = Quaternion.identity, TypeToRot = Quaternion.identity, TypeRot = Quaternion.identity;
             public float TypeStart = -100f;
@@ -329,6 +331,10 @@ namespace VmmDevices
 
             // gamepad
             public float ThumbDip;
+
+            // elbow shape (smoothed keyboard sliders)
+            public float ElbowHeight;
+            public float ShoulderOpen;
 
             // finger pose bookkeeping
             public string AppliedPose;
@@ -451,6 +457,8 @@ namespace VmmDevices
 
         // ---- elbows: port of VMagicMirror ElbowMotionModifier ---------------------------------
 
+        private const float ElbowHeightRange = 0.3f; // metres of elbow-goal travel for slider ±1
+
         private Transform _leftBendGoal;
         private Transform _rightBendGoal;
         private float _leftElbowWidthFactor = 1f;
@@ -493,11 +501,22 @@ namespace VmmDevices
             var targetFactor = hand.Mode == VmmHandMode.Gamepad ? GamepadElbowWidthFactor : 1f;
             widthFactor = Mathf.Lerp(widthFactor, targetFactor, VmmMath.Damp(6f, dt));
 
+            // Keyboard-specific arm shape (VMM キーボード > 打つときの手と腕): move the elbow goal up/down and in/out.
+            var onKeyboard = hand.Mode == VmmHandMode.Keyboard && Keyboard != null;
+            var k = VmmMath.Damp(6f, dt);
+            hand.ElbowHeight = Mathf.Lerp(hand.ElbowHeight, onKeyboard ? Keyboard.ElbowHeight : 0f, k);
+            hand.ShoulderOpen = Mathf.Lerp(hand.ShoulderOpen, onKeyboard ? Keyboard.ShoulderOpen : 0f, k);
+
             // Spine-local, i.e. beside the waist and slightly behind it (VMM bendGoalZOffset).
             var side = hand.IsLeft ? -1f : 1f;
-            goal.localPosition = new Vector3(side * WaistWidth * 0.5f * widthFactor, 0f, ElbowHintForward);
+            var width = WaistWidth * 0.5f * widthFactor * Mathf.Max(0.1f, 1f + hand.ShoulderOpen * 0.8f);
+            goal.localPosition = new Vector3(side * width, hand.ElbowHeight * ElbowHeightRange, ElbowHintForward);
             chain.bendConstraint.bendGoal = goal;
-            chain.bendConstraint.weight = ElbowHintWeight * Mathf.SmoothStep(0f, 1f, hand.RawWeight);
+
+            // The further the sliders are from 0, the more the elbow follows the goal (0 = unchanged behaviour).
+            var adjust = Mathf.Clamp01(Mathf.Max(Mathf.Abs(hand.ElbowHeight), Mathf.Abs(hand.ShoulderOpen)));
+            var weight = ElbowHintWeight + (1f - ElbowHintWeight) * 0.6f * adjust;
+            chain.bendConstraint.weight = weight * Mathf.SmoothStep(0f, 1f, hand.RawWeight);
         }
 
         private void DestroyBendGoals()
@@ -703,7 +722,9 @@ namespace VmmDevices
             var up = keyRot * Vector3.up;
             var tip = Keyboard.GetFingerTarget(key);
             var dir = FingerDirection(hand.IsLeft, tip, up, keyRot * Vector3.forward, KeyboardWristFollowArm);
-            pos = tip + up * KeyboardHandHeight - dir * HandToTipLength;
+            // Per-keyboard tuning: height above the keys and how far forward (along the fingers) the hand sits.
+            var height = KeyboardHandHeight + Keyboard.HandHeightOffset;
+            pos = tip + up * height - dir * (HandToTipLength - Keyboard.HandForwardOffset);
             var offset = hand.IsLeft ? KeyboardLeftRotationOffset : KeyboardRightRotationOffset;
             rot = HandRotationOnSurface(hand.IsLeft, dir, up, offset);
         }
@@ -746,6 +767,8 @@ namespace VmmDevices
             ComputeKeyPose(hand, key, out var pressPos, out var rot);
             var to = down ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyUpLift;
             hand.CurrentKey = down ? key.Name : null;
+            hand.RestKey = key;
+            hand.RestKeyDown = down;
 
             if (snap)
             {
@@ -769,6 +792,15 @@ namespace VmmDevices
             var t = Mathf.Clamp01((now - hand.TypeStart) / Mathf.Max(0.01f, KeyMotionDuration));
             if (t >= 1f)
             {
+                // Resting on the last key: recompute every frame so slider tweaks and keyboard moves apply live.
+                var key = hand.RestKey;
+                if (key != null && key.Transform != null)
+                {
+                    ComputeKeyPose(hand, key, out var pressPos, out var rot);
+                    hand.TypeTo = hand.RestKeyDown ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyUpLift;
+                    hand.TypeToRot = rot;
+                }
+
                 hand.TypePos = hand.TypeTo;
                 hand.TypeRot = hand.TypeToRot;
                 return;

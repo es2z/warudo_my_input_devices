@@ -59,6 +59,31 @@ namespace VmmDevices
         [FloatSlider(0f, 2f, 0.01f)]
         public float ArcRadius = 0.45f;
 
+        // ---- hand / arm tuning while typing on this keyboard (0 = default) ---------------------
+
+        [DataInput(300)]
+        [Section("打つときの手と腕 (0 が標準)")]
+        [Label("手を置く奥行き (m, + で奥)")]
+        [Description("手が届いていないときはプラスに。指先の向きに沿って手を前後に動かします。")]
+        [FloatSlider(-0.1f, 0.1f, 0.001f)]
+        public float HandForwardOffset = 0f;
+
+        [DataInput(301)]
+        [Label("キーボードからの手の高さ (m, - で近づける)")]
+        [FloatSlider(-0.05f, 0.05f, 0.001f)]
+        public float HandHeightOffset = 0f;
+
+        [DataInput(302)]
+        [Label("肘の高さ (- で肘を下げて前腕で高さを取る / + で肘を上げて上腕で取る)")]
+        [Description("手の位置はそのままで、腕の形だけを変えます。上から覆いかぶさる感じがするときはマイナスに。")]
+        [FloatSlider(-1f, 1f, 0.01f)]
+        public float ElbowHeight = 0f;
+
+        [DataInput(303)]
+        [Label("肩の開き (- で脇を締める / + で脇を開く)")]
+        [FloatSlider(-1f, 1f, 0.01f)]
+        public float ShoulderOpen = 0f;
+
         protected bool IsGlove80() => Layout == VmmKeyboardLayoutType.Glove80;
         protected bool HideSplitOptions() => !Split && !IsGlove80();
         protected bool HideGlove80Options() => !IsGlove80();
