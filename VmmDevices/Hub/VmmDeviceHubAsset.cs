@@ -155,9 +155,9 @@ namespace VmmDevices
         [DataInput(36)]
         [Section("ハンドトラッキングの誤検出対策")]
         [Label("手を検出してから切り替えるまでの秒数")]
-        [Description("この秒数続けて手が検出されたときだけ、デバイスから手を離してハンドトラッキングに切り替えます。一瞬の誤検出で手が飛ぶときは上げてください (そのぶん反応が遅れます)。下のボタンでポーズトラッキングのブループリントにも同じ秒数を反映できます。")]
-        [FloatSlider(0f, 1f, 0.01f)]
-        public float HandTrackingConfirmTime = 0.25f;
+        [Description("この秒数続けて手が検出されたときだけ、ハンドトラッキングに切り替えます。デバイスを操作していないときも含めて、一瞬の誤検出を無視します (そのぶん反応が遅れます)。MediaPipe トラッカーは手を 1 フレーム見つけただけでも 0.2 秒間「検出中」にするので、0.2 以下では一瞬の誤検出を防げません。0.3〜0.5 がおすすめです。ポーズトラッキングのブループリントの「Floatの切り替え」ノードにも自動で反映します。")]
+        [FloatSlider(0f, 1.5f, 0.01f)]
+        public float HandTrackingConfirmTime = 0.35f;
 
         [DataInput(37)]
         [Label("短い検出のあとはデバイスに戻す (秒)")]
@@ -167,13 +167,13 @@ namespace VmmDevices
 
         [DataInput(38)]
         [Label("トラッキング中の腕のなめらかさ (スムーズ時間)")]
-        [Description("ポーズトラッキングのブループリントにある「スムーズ回転リスト」ノードの値です (Warudo の標準は 0.4)。大きくすると手の位置の一瞬のブレが減り、動きは遅れます。下のボタンで反映します。")]
+        [Description("ポーズトラッキングのブループリントにある「スムーズ回転リスト」ノードの値です (Warudo の標準は 0.4)。大きくすると手の位置の一瞬のブレが減り、動きは遅れます。ブループリントに自動で反映します。")]
         [FloatSlider(0f, 3f, 0.05f)]
         public float TrackingSmoothTime = 1f;
 
         [Trigger(39)]
         [Label("ポーズトラッキングのブループリントに反映する")]
-        [Description("「手を検出してから切り替えるまでの秒数」を「Floatの切り替え」ノードの「Trueへの移行遅延」に、「腕のなめらかさ」を回転のスムーズ時間に書き込みます。反映したらシーンを保存してください。")]
+        [Description("上の 2 つの値は変更時とシーン読み込み時に自動で反映されます。反映先を確認したいときや、ブループリントを作り直したときに押してください。「手を検出してから切り替えるまでの秒数」は「Floatの切り替え」ノードの「Trueへの移行遅延」に、「腕のなめらかさ」は「スムーズ回転リスト」の「スムーズ時間」に書き込まれます。")]
         public void ApplyTrackingNoiseSettings()
         {
             try
@@ -428,6 +428,7 @@ namespace VmmDevices
             Subscribe<MouseMovedEvent>(OnMouseMoved);
             Subscribe<MousePressedEvent>(_ => OnMouseButton(true));
             Subscribe<MouseReleasedEvent>(_ => OnMouseButton(false));
+            WatchAll(new[] { nameof(HandTrackingConfirmTime), nameof(TrackingSmoothTime) }, SyncTrackingNoiseSettings);
             SetActive(true);
         }
 
@@ -461,6 +462,16 @@ namespace VmmDevices
                 catch (System.Exception e)
                 {
                     Log.Error("VMM Devices: auto-bind failed", e);
+                }
+            }
+
+            if (!_trackingSynced)
+            {
+                _trackingSyncTimer -= dt;
+                if (_trackingSyncTimer <= 0f)
+                {
+                    _trackingSynced = true;
+                    SyncTrackingNoiseSettings();
                 }
             }
 
@@ -749,7 +760,9 @@ namespace VmmDevices
                     if (inputs == null || !inputs.TryGetValue(nameof(SwitchFloatNode.Condition), out var list) || list.Count == 0) continue;
                     var port = list[0].OutputPort.Key;
                     if (port != "IsLeftHandTracked" && port != "IsRightHandTracked") continue;
-                    node.SetDataInput(nameof(SwitchFloatNode.ToTrueTransitionDelay), Mathf.Max(0f, HandTrackingConfirmTime), true);
+                    var delay = Mathf.Max(0f, HandTrackingConfirmTime);
+                    if (!Mathf.Approximately(node.ToTrueTransitionDelay, delay))
+                        node.SetDataInput(nameof(SwitchFloatNode.ToTrueTransitionDelay), delay, true);
                     switches++;
                     touched = true;
                 }
@@ -757,13 +770,31 @@ namespace VmmDevices
                 if (!touched) continue;
                 foreach (var node in graph.GetNodes().Values.OfType<SmoothRotationListNode>().ToList())
                 {
-                    node.SetDataInput(nameof(SmoothRotationListNode.SmoothTime), Mathf.Max(0f, TrackingSmoothTime), true);
+                    var smooth = Mathf.Max(0f, TrackingSmoothTime);
+                    if (!Mathf.Approximately(node.SmoothTime, smooth))
+                        node.SetDataInput(nameof(SmoothRotationListNode.SmoothTime), smooth, true);
                     smoothers++;
                 }
             }
 
             return (switches, smoothers);
         }
+
+        /// <summary>Keep the pose-tracking blueprint in step with the hub (on change and once after loading).</summary>
+        private void SyncTrackingNoiseSettings()
+        {
+            try
+            {
+                WriteTrackingNoiseSettings();
+            }
+            catch (System.Exception e)
+            {
+                Log.Error("VMM Devices: could not sync tracking noise settings", e);
+            }
+        }
+
+        private float _trackingSyncTimer = 2f;
+        private bool _trackingSynced;
 
         private bool IsHandTracked(bool left, float now)
         {
