@@ -285,6 +285,15 @@ namespace VmmDevices
             Gamepad?.PlaceInFrontOfCharacter();
         }
 
+        // ---- body steadiness (VMagicMirror sets the FBBIK arm pull to 0.1) ------------------------
+
+        [DataInput(89)]
+        [Section("体の揺れ")]
+        [Label("デバイス操作中の体の安定度 (0=Warudo 標準 / 1=手の動きで体が動かない)")]
+        [Description("手の IK が体を引っ張る強さ (FBBIK の腕の Pull・Reach・体の引っ張り) を弱め、背骨を硬くします。デバイスを操作している手にだけ効きます。手がデバイスに届かなくなったら下げてください。VMagicMirror は 0.9 くらいに相当します。")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float BodyStability = 0.8f;
+
         // Bumped when defaults change, so values saved with old defaults can be upgraded.
         [DataInput(998)]
         [Hidden]
@@ -376,6 +385,7 @@ namespace VmmDevices
         protected override void OnDestroy()
         {
             ReleaseCharacter();
+            RestoreBodyStability();
             DestroyBendGoals();
             base.OnDestroy();
         }
@@ -453,6 +463,74 @@ namespace VmmDevices
             if (!Active) return;
             // After every Update (incl. CharacterAsset.UpdateLimbIK and the tracking blueprints), before the IK solve.
             ApplyElbowHints(Time.deltaTime);
+            ApplyBodyStability();
+        }
+
+        // ---- body steadiness: keep the hand IK from dragging the torso around ------------------
+
+        // Warudo never writes these FBBIK settings after creating the solver, so we scale them while a hand
+        // is on a device and put the captured originals back otherwise.
+        private RootMotion.FinalIK.FullBodyBipedIK _stabilityIk;
+        private float _origLeftPull, _origRightPull, _origLeftReach, _origRightReach;
+        private float _origPullBodyVertical, _origPullBodyHorizontal, _origSpineStiffness;
+
+        private float DeviceIkWeight(HandState hand) =>
+            IsDevice(hand.Mode) && OwnedLimb(hand) != null ? Mathf.SmoothStep(0f, 1f, hand.RawWeight) : 0f;
+
+        private void ApplyBodyStability()
+        {
+            var ik = Character != null && Character.Active ? Character.FullBodyBipedIK : null;
+            if (ik != _stabilityIk)
+            {
+                RestoreBodyStability();
+                _stabilityIk = ik;
+                if (ik == null) return;
+                var s = ik.solver;
+                _origLeftPull = s.leftArmChain.pull;
+                _origRightPull = s.rightArmChain.pull;
+                _origLeftReach = s.leftArmChain.reach;
+                _origRightReach = s.rightArmChain.reach;
+                _origPullBodyVertical = s.pullBodyVertical;
+                _origPullBodyHorizontal = s.pullBodyHorizontal;
+                _origSpineStiffness = s.spineStiffness;
+            }
+
+            if (ik == null) return;
+            var solver = ik.solver;
+            var amount = Mathf.Clamp01(BodyStability);
+            var l = amount * DeviceIkWeight(_left);
+            var r = amount * DeviceIkWeight(_right);
+            var both = Mathf.Max(l, r);
+
+            solver.leftArmChain.pull = _origLeftPull * (1f - l);
+            solver.leftArmChain.reach = _origLeftReach * (1f - l);
+            solver.rightArmChain.pull = _origRightPull * (1f - r);
+            solver.rightArmChain.reach = _origRightReach * (1f - r);
+            solver.pullBodyVertical = _origPullBodyVertical * (1f - both);
+            solver.pullBodyHorizontal = _origPullBodyHorizontal * (1f - both);
+            solver.spineStiffness = Mathf.Lerp(_origSpineStiffness, Mathf.Max(_origSpineStiffness, 1f), both);
+        }
+
+        private void RestoreBodyStability()
+        {
+            var ik = _stabilityIk;
+            _stabilityIk = null;
+            if (ik == null) return; // also covers a destroyed component (Unity null)
+            try
+            {
+                var s = ik.solver;
+                s.leftArmChain.pull = _origLeftPull;
+                s.rightArmChain.pull = _origRightPull;
+                s.leftArmChain.reach = _origLeftReach;
+                s.rightArmChain.reach = _origRightReach;
+                s.pullBodyVertical = _origPullBodyVertical;
+                s.pullBodyHorizontal = _origPullBodyHorizontal;
+                s.spineStiffness = _origSpineStiffness;
+            }
+            catch (System.Exception e)
+            {
+                Log.Error("VMM Devices: could not restore FBBIK settings", e);
+            }
         }
 
         // ---- elbows: port of VMagicMirror ElbowMotionModifier ---------------------------------
@@ -716,7 +794,40 @@ namespace VmmDevices
 
         // ---- keyboard motion -----------------------------------------------------------------
 
+        /// <summary>Hand pose for a key: the key's own pose pulled toward the home position by the keyboard's stability.</summary>
         private void ComputeKeyPose(HandState hand, VmmKeyboardAsset.KeyInfo key, out Vector3 pos, out Quaternion rot)
+        {
+            ComputeRawKeyPose(hand, key, out pos, out rot);
+            var stay = Mathf.Clamp01(Keyboard.HomeStability);
+            if (stay <= 0f || !ComputeHomePose(hand, out var homePos, out var homeRot)) return;
+            pos = Vector3.Lerp(pos, homePos, stay);
+            rot = Quaternion.Slerp(rot, homeRot, stay);
+        }
+
+        /// <summary>Average of the hand poses for the home-row keys (ASDF / JKL;) that exist on this keyboard.</summary>
+        private bool ComputeHomePose(HandState hand, out Vector3 pos, out Quaternion rot)
+        {
+            pos = Vector3.zero;
+            rot = Quaternion.identity;
+            var n = 0;
+            foreach (var name in hand.IsLeft ? VmmKeyboardAsset.LeftHomeKeys : VmmKeyboardAsset.RightHomeKeys)
+            {
+                if (!Keyboard.TryGetKey(name, out var key) || key.IsLeftHand != hand.IsLeft) continue;
+                ComputeRawKeyPose(hand, key, out var p, out var r);
+                n++;
+                pos += p;
+                rot = n == 1 ? r : Quaternion.Slerp(rot, r, 1f / n);
+            }
+
+            if (n == 0) return false;
+            pos /= n;
+            return true;
+        }
+
+        /// <summary>Height the hand rises after a stroke (Hub setting × keyboard bounce).</summary>
+        private float KeyLift => KeyUpLift * (Keyboard != null ? Mathf.Max(0f, Keyboard.KeyBounce) : 1f);
+
+        private void ComputeRawKeyPose(HandState hand, VmmKeyboardAsset.KeyInfo key, out Vector3 pos, out Quaternion rot)
         {
             var keyRot = key.Transform.rotation;
             var up = keyRot * Vector3.up;
@@ -765,7 +876,7 @@ namespace VmmDevices
         private void StartKeyMotion(HandState hand, VmmKeyboardAsset.KeyInfo key, bool down, bool snap)
         {
             ComputeKeyPose(hand, key, out var pressPos, out var rot);
-            var to = down ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyUpLift;
+            var to = down ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyLift;
             hand.CurrentKey = down ? key.Name : null;
             hand.RestKey = key;
             hand.RestKeyDown = down;
@@ -797,7 +908,7 @@ namespace VmmDevices
                 if (key != null && key.Transform != null)
                 {
                     ComputeKeyPose(hand, key, out var pressPos, out var rot);
-                    hand.TypeTo = hand.RestKeyDown ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyUpLift;
+                    hand.TypeTo = hand.RestKeyDown ? pressPos : pressPos + (key.Transform.rotation * Vector3.up) * KeyLift;
                     hand.TypeToRot = rot;
                 }
 
@@ -808,7 +919,7 @@ namespace VmmDevices
 
             var e = hand.TypeIsDown ? Mathf.SmoothStep(0f, 1f, t) : 1f - (1f - t) * (1f - t);
             var pos = Vector3.LerpUnclamped(hand.TypeFrom, hand.TypeTo, e);
-            if (hand.TypeHop) pos += Keyboard.Up * (Mathf.Sin(Mathf.PI * t) * KeyUpLift);
+            if (hand.TypeHop) pos += Keyboard.Up * (Mathf.Sin(Mathf.PI * t) * KeyLift);
             hand.TypePos = pos;
             hand.TypeRot = Quaternion.Slerp(hand.TypeFromRot, hand.TypeToRot, e);
         }

@@ -84,6 +84,26 @@ namespace VmmDevices
         [FloatSlider(-1f, 1f, 0.01f)]
         public float ShoulderOpen = 0f;
 
+        // ---- typing stability ----------------------------------------------------------------
+
+        [DataInput(310)]
+        [Section("打鍵の安定度")]
+        [Label("ホームポジションに留める強さ (0=VMM と同じ / 1=動かない)")]
+        [Description("0 は VMagicMirror と同じで、打ったキーの位置まで手全体が移動します。1 にすると手はホームポジション (左手 ASDF / 右手 JKL;) から動きません。")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float HomeStability = 0.7f;
+
+        [DataInput(311)]
+        [Label("打鍵の上下の動き (倍, 1=VMM と同じ / 0=動かない)")]
+        [Description("キーを押すたびに手が上下する量です。Hub の「打鍵後に手を浮かせる高さ」に掛け算されます。")]
+        [FloatSlider(0f, 1.5f, 0.01f)]
+        public float KeyBounce = 0.5f;
+
+        /// <summary>Home-row keys per hand, used to find where the hand rests while typing.</summary>
+        public static readonly string[] LeftHomeKeys = { "A", "S", "D", "F" };
+
+        public static readonly string[] RightHomeKeys = { "J", "K", "L", "Semicolon" };
+
         protected bool IsGlove80() => Layout == VmmKeyboardLayoutType.Glove80;
         protected bool HideSplitOptions() => !Split && !IsGlove80();
         protected bool HideGlove80Options() => !IsGlove80();
