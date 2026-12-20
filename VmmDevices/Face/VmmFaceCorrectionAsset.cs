@@ -80,6 +80,18 @@ namespace VmmDevices
         public float SmileWhileOpen = 0.5f;
 
         [DataInput(32)]
+        [Label("カメラの口の開きを口パクの「あ」の形で出す")]
+        [Description("カメラで検出した口の開き (jawOpen と、口の輪郭を変える mouthUpperUp / mouthLowerDown / mouthStretch / mouthClose) を、口パクの「あ」の形に置き換えます。口パクの形はきれいなのに、カメラの口だけ ▽ になるときに使います。1 で完全に置き換え、0 で補正なしです。")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float CameraOpenToViseme = 1f;
+
+        [DataInput(33)]
+        [Label("置き換えた「あ」の大きさ (倍)")]
+        [Description("カメラの口の開き 1 に対する「あ」の強さです。口が開きすぎるときは下げ、開き足りないときは上げます。")]
+        [FloatSlider(0f, 2f, 0.01f)]
+        public float CameraOpenVisemeGain = 1f;
+
+        [DataInput(35)]
         [Label("ブレンドシェイプごとの調整")]
         [Description("特定のブレンドシェイプの倍率と上限を変えます。下のモニターで、▽ になったときに大きい値を探して追加してください。")]
         public VmmBlendShapeLimit[] Limits = new VmmBlendShapeLimit[0];
@@ -109,6 +121,16 @@ namespace VmmDevices
             "mouthUpperUpLeft", "mouthUpperUpRight", "mouthRollLower", "mouthRollUpper",
             "mouthShrugLower", "mouthShrugUpper", "mouthFrownLeft", "mouthFrownRight",
         };
+
+        // Camera shapes that make up the open-mouth outline; replaced by the "A" viseme.
+        private static readonly string[] CameraOpenKeys =
+        {
+            "jawOpen", "mouthClose", "mouthUpperUpLeft", "mouthUpperUpRight",
+            "mouthLowerDownLeft", "mouthLowerDownRight", "mouthStretchLeft", "mouthStretchRight",
+        };
+
+        // Name of the lip-sync "A" in VRM 0 / VRM 1 / Japanese models (first one present wins, else "A").
+        private static readonly string[] VisemeAKeys = { "A", "aa", "あ" };
 
         private static readonly string[] MonitorExtraKeys =
             { "mouthSmileLeft", "mouthSmileRight", "cheekSquintLeft", "cheekSquintRight", "mouthDimpleLeft", "mouthDimpleRight", "mouthPressLeft", "mouthPressRight", "mouthLeft", "mouthRight" };
@@ -218,7 +240,26 @@ namespace VmmDevices
                 }
             }
 
-            // 4. Per-blend-shape gain and cap.
+            // 4. Draw the camera's open mouth with the lip-sync "A" instead of the model's own ARKit shapes
+            //    (some generated perfect-sync jawOpen shapes look like "▽" while the visemes look fine).
+            var toViseme = Mathf.Clamp01(CameraOpenToViseme);
+            if (toViseme > 0f && TryGet("jawOpen", out var jaw))
+            {
+                string aKey = null;
+                foreach (var n in VisemeAKeys)
+                    if (_keyByLower.TryGetValue(n.ToLowerInvariant(), out aKey)) break;
+                if (aKey == null)
+                {
+                    aKey = "A";
+                    _keyByLower["a"] = aKey;
+                }
+
+                foreach (var k in CameraOpenKeys) Scale(k, 1f - toViseme);
+                var a = Mathf.Clamp01(jaw * Mathf.Max(0f, CameraOpenVisemeGain) * toViseme);
+                _out[aKey] = Mathf.Max(_out.TryGetValue(aKey, out var cur) ? cur : 0f, a);
+            }
+
+            // 5. Per-blend-shape gain and cap.
             if (Limits != null)
                 foreach (var lim in Limits)
                 {

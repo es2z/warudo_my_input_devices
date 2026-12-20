@@ -20,6 +20,7 @@ using Warudo.Core.Server;
 using Warudo.Core.Utils;
 using Warudo.Plugins.Core.Assets.Character;
 using Warudo.Plugins.Core.Events;
+using Warudo.Plugins.Core.Nodes;
 using Warudo.Plugins.MediaPipe.Assets;
 
 namespace VmmDevices
@@ -148,6 +149,49 @@ namespace VmmDevices
         [DataInput(35)]
         [Label("ハンドトラッキングを優先する")]
         public bool PrioritizeHandTracking = true;
+
+        // ---- hand tracking noise ---------------------------------------------------------------
+
+        [DataInput(36)]
+        [Section("ハンドトラッキングの誤検出対策")]
+        [Label("手を検出してから切り替えるまでの秒数")]
+        [Description("この秒数続けて手が検出されたときだけ、デバイスから手を離してハンドトラッキングに切り替えます。一瞬の誤検出で手が飛ぶときは上げてください (そのぶん反応が遅れます)。下のボタンでポーズトラッキングのブループリントにも同じ秒数を反映できます。")]
+        [FloatSlider(0f, 1f, 0.01f)]
+        public float HandTrackingConfirmTime = 0.25f;
+
+        [DataInput(37)]
+        [Label("短い検出のあとはデバイスに戻す (秒)")]
+        [Description("ハンドトラッキングがこの秒数より短く終わったら、誤検出とみなして元のデバイスに手を戻します。0 にすると、VMagicMirror と同じく手を下ろします。")]
+        [FloatSlider(0f, 5f, 0.1f)]
+        public float ShortTrackingReturn = 1.5f;
+
+        [DataInput(38)]
+        [Label("トラッキング中の腕のなめらかさ (スムーズ時間)")]
+        [Description("ポーズトラッキングのブループリントにある「スムーズ回転リスト」ノードの値です (Warudo の標準は 0.4)。大きくすると手の位置の一瞬のブレが減り、動きは遅れます。下のボタンで反映します。")]
+        [FloatSlider(0f, 3f, 0.05f)]
+        public float TrackingSmoothTime = 1f;
+
+        [Trigger(39)]
+        [Label("ポーズトラッキングのブループリントに反映する")]
+        [Description("「手を検出してから切り替えるまでの秒数」を「Floatの切り替え」ノードの「Trueへの移行遅延」に、「腕のなめらかさ」を回転のスムーズ時間に書き込みます。反映したらシーンを保存してください。")]
+        public void ApplyTrackingNoiseSettings()
+        {
+            try
+            {
+                var (switches, smoothers) = WriteTrackingNoiseSettings();
+                if (switches + smoothers > 0)
+                    Context.Service?.Toast(ToastSeverity.Success, "VMM Devices",
+                        $"ポーズトラッキングに反映しました (検出の遅延 {switches} か所、スムーズ時間 {smoothers} か所)。シーンを保存してください。");
+                else
+                    Context.Service?.Toast(ToastSeverity.Warning, "VMM Devices",
+                        "反映先が見つかりませんでした。ブループリント「ポーズトラッキング - MediaPipe」が必要です。");
+            }
+            catch (System.Exception e)
+            {
+                Log.Error("VMM Devices: could not apply tracking noise settings", e);
+                Context.Service?.Toast(ToastSeverity.Error, "VMM Devices", "ブループリントへの反映に失敗しました。", e.Message);
+            }
+        }
 
         // ---- IK ------------------------------------------------------------------------------
 
@@ -317,6 +361,11 @@ namespace VmmDevices
             public float SwitchTime = -100f;
             public float LastInputTime = -100f;
             public bool Lowering;
+
+            // hand tracking debounce
+            public float TrackedSince = -1f;
+            public float TrackingStart = -100f;
+            public VmmHandMode ModeBeforeTracking = VmmHandMode.Rest;
             public float RawWeight;
             public bool BlendFromPrev;
             public Vector3 PrevPos;
@@ -681,6 +730,41 @@ namespace VmmDevices
 
         // ---- state machine -------------------------------------------------------------------
 
+        /// <summary>
+        /// Writes the confirm time into the "is hand tracked" Switch Float nodes as their to-true delay (a delayed
+        /// tween is cancelled when the condition flips back, so blips shorter than the delay never move the arm),
+        /// and the smoothing into the rotation smoothing of the same blueprints.
+        /// </summary>
+        private (int switches, int smoothers) WriteTrackingNoiseSettings()
+        {
+            var scene = Scene ?? Context.OpenedScene;
+            if (scene == null) return (0, 0);
+            int switches = 0, smoothers = 0;
+            foreach (var graph in scene.GetGraphs().Values.ToList())
+            {
+                var touched = false;
+                foreach (var node in graph.GetNodes().Values.OfType<SwitchFloatNode>().ToList())
+                {
+                    var inputs = graph.GetInputDataConnections(node);
+                    if (inputs == null || !inputs.TryGetValue(nameof(SwitchFloatNode.Condition), out var list) || list.Count == 0) continue;
+                    var port = list[0].OutputPort.Key;
+                    if (port != "IsLeftHandTracked" && port != "IsRightHandTracked") continue;
+                    node.SetDataInput(nameof(SwitchFloatNode.ToTrueTransitionDelay), Mathf.Max(0f, HandTrackingConfirmTime), true);
+                    switches++;
+                    touched = true;
+                }
+
+                if (!touched) continue;
+                foreach (var node in graph.GetNodes().Values.OfType<SmoothRotationListNode>().ToList())
+                {
+                    node.SetDataInput(nameof(SmoothRotationListNode.SmoothTime), Mathf.Max(0f, TrackingSmoothTime), true);
+                    smoothers++;
+                }
+            }
+
+            return (switches, smoothers);
+        }
+
         private bool IsHandTracked(bool left, float now)
         {
             if (!PrioritizeHandTracking) return false;
@@ -692,9 +776,25 @@ namespace VmmDevices
 
         private void UpdateTracking(HandState hand, float now)
         {
-            var tracked = IsHandTracked(hand.IsLeft, now);
-            if (tracked && hand.Mode != VmmHandMode.Tracked) SetMode(hand, VmmHandMode.Tracked, now);
-            else if (!tracked && hand.Mode == VmmHandMode.Tracked) SetMode(hand, VmmHandMode.Rest, now);
+            // Debounce: the hand must be seen continuously for HandTrackingConfirmTime before we let go of a device.
+            var raw = IsHandTracked(hand.IsLeft, now);
+            if (!raw) hand.TrackedSince = -1f;
+            else if (hand.TrackedSince < 0f) hand.TrackedSince = now;
+            var confirmed = raw && now - hand.TrackedSince >= Mathf.Max(0f, HandTrackingConfirmTime);
+
+            if (confirmed && hand.Mode != VmmHandMode.Tracked)
+            {
+                hand.ModeBeforeTracking = IsDevice(hand.Mode) && !hand.Lowering ? hand.Mode : VmmHandMode.Rest;
+                hand.TrackingStart = now;
+                SetMode(hand, VmmHandMode.Tracked, now);
+            }
+            else if (!raw && hand.Mode == VmmHandMode.Tracked)
+            {
+                // A short burst of tracking was most likely a false detection: put the hand back on its device.
+                var back = hand.ModeBeforeTracking;
+                var shortBurst = ShortTrackingReturn > 0f && now - hand.TrackingStart < ShortTrackingReturn;
+                SetMode(hand, shortBurst && IsDevice(back) ? back : VmmHandMode.Rest, now);
+            }
         }
 
         /// <summary>A device wants this hand. Mirrors VMM CanChangeState/CheckCoolDown.</summary>
